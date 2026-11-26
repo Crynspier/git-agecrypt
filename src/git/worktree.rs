@@ -248,13 +248,12 @@ impl GitRepo {
 
     /// Configures the git filter, diff, and merge drivers for a specific ring in local `.git/config`.
     pub fn configure_git_filters_for_ring(&self, ring: Option<&str>) -> Result<()> {
-        let is_default = matches!(ring, None | Some("default") | Some(""));
-        let (driver_name, ring_arg) = if is_default {
-            ("agecrypt".to_string(), "".to_string())
-        } else {
-            let r = ring.unwrap();
-            validate_ring_name(r)?;
-            (format!("agecrypt-{r}"), format!(" --ring \"{r}\""))
+        let (driver_name, ring_arg) = match ring.filter(|r| !r.is_empty() && *r != "default") {
+            None => ("agecrypt".to_string(), String::new()),
+            Some(r) => {
+                validate_ring_name(r)?;
+                (format!("agecrypt-{r}"), format!(" --ring \"{r}\""))
+            }
         };
 
         let clean_cmd = format!("git-agecrypt clean \"%f\"{ring_arg}");

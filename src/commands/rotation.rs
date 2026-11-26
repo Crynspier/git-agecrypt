@@ -172,14 +172,13 @@ pub(crate) fn cmd_rekey(force: bool, ring_opt: Option<&str>) -> Result<()> {
 
     // 5. Activation phase: atomically replace recipient envelopes, repo.pub, and local master key
     for (path, _, _) in &recipients_to_rekey {
-        let file_name = path.file_name().unwrap();
+        let file_name = path
+            .file_name()
+            .ok_or_else(|| anyhow!("Invalid recipient path {}", path.display()))?;
         let staging_key_path = staging_dir.join("keys").join(file_name);
         let content = fs::read(&staging_key_path)?;
         git::write_atomic_metadata_file(path, &content)?;
-        let name_display = path
-            .file_name()
-            .map(|s| s.to_string_lossy())
-            .unwrap_or_default();
+        let name_display = file_name.to_string_lossy();
         eprintln!("  * Re-wrapped key for {name_display}");
     }
     git::crash_point("during_rekey_envelope_switch");

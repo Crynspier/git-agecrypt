@@ -31,23 +31,22 @@ pub(super) fn cmd_init_locked(
     ring_opt: Option<&str>,
 ) -> Result<()> {
     format::ensure_supported_repository_format(repo, ring_opt)?;
-    let is_default_ring = matches!(ring_opt, None | Some("default") | Some(""));
+    let named_ring = ring_opt.filter(|r| !r.is_empty() && *r != "default");
 
-    if is_default_ring {
-        eprintln!("Initializing git-agecrypt in {}", repo.root.display());
-        if repo.root.join(".git-crypt").exists() {
-            eprintln!(
-                "git-agecrypt: Notice: Existing .git-crypt directory found. To migrate an existing git-crypt repository, run 'git-agecrypt migrate-from-git-crypt'."
-            );
-        }
-    } else {
-        let r = ring_opt.unwrap();
+    if let Some(r) = named_ring {
         repo.check_ring_case_collision(r)?;
         eprintln!(
             "Initializing git-agecrypt ring '{}' in {}",
             r,
             repo.root.display()
         );
+    } else {
+        eprintln!("Initializing git-agecrypt in {}", repo.root.display());
+        if repo.root.join(".git-crypt").exists() {
+            eprintln!(
+                "git-agecrypt: Notice: Existing .git-crypt directory found. To migrate an existing git-crypt repository, run 'git-agecrypt migrate-from-git-crypt'."
+            );
+        }
     }
 
     let keys_dir = repo.keys_dir_for_ring(ring_opt);
@@ -56,34 +55,30 @@ pub(super) fn cmd_init_locked(
     let pub_file = repo.public_key_file_for_ring(ring_opt);
     if pub_file.exists() {
         if repo.is_unlocked_for_ring(ring_opt) {
-            if is_default_ring {
+            if named_ring.is_none() {
                 eprintln!("Repository already initialized. Re-configuring git filters...");
             } else {
                 eprintln!("Ring already initialized. Re-configuring git filters...");
             }
-        } else if is_default_ring {
+        } else if let Some(r) = named_ring {
             eprintln!(
-                "Repository is initialized but locked. Configured git filters. Run 'git-agecrypt unlock' to decrypt."
+                "Ring is initialized but locked. Configured git filters. Run 'git-agecrypt unlock --ring {r}' to decrypt."
             );
         } else {
             eprintln!(
-                "Ring is initialized but locked. Configured git filters. Run 'git-agecrypt unlock --ring {}' to decrypt.",
-                ring_opt.unwrap()
+                "Repository is initialized but locked. Configured git filters. Run 'git-agecrypt unlock' to decrypt."
             );
         }
     } else {
         let (identity, recipient) = crypto::generate_master_identity();
         git::write_atomic_metadata_file(&pub_file, format!("{recipient}\n").as_bytes())?;
         repo.save_local_master_key_for_ring(identity.to_string().expose_secret(), ring_opt)?;
-        if is_default_ring {
+        if let Some(r) = named_ring {
+            eprintln!("Generated new 256-bit repository master key for ring '{r}'.");
+            eprintln!("Public key saved to {}: {recipient}", pub_file.display());
+        } else {
             eprintln!("Generated new 256-bit repository master key.");
             eprintln!("Public key saved to .git-agecrypt/repo.pub: {recipient}");
-        } else {
-            eprintln!(
-                "Generated new 256-bit repository master key for ring '{}'.",
-                ring_opt.unwrap()
-            );
-            eprintln!("Public key saved to {}: {recipient}", pub_file.display());
         }
 
         // Auto-enroll default SSH key if present
@@ -103,7 +98,14 @@ pub(super) fn cmd_init_locked(
 
     // Configure git config filters
     repo.configure_git_filters_for_ring(ring_opt)?;
-    if is_default_ring {
+    if let Some(r) = named_ring {
+        eprintln!("Configured git filter, diff, and merge drivers for ring '{r}' in .git/config.");
+        eprintln!();
+        eprintln!("Add rules to .gitattributes for this ring:");
+        eprintln!(
+            "  secrets/{r}/** filter=agecrypt-{r} diff=agecrypt-{r} merge=agecrypt-{r} -text"
+        );
+    } else {
         eprintln!("Configured git filter, diff, and merge drivers in .git/config.");
 
         // Install pre-commit, pre-merge-commit, and pre-push hooks
@@ -137,14 +139,6 @@ secrets/** filter=agecrypt diff=agecrypt merge=agecrypt -text
                 );
             }
         }
-    } else {
-        let r = ring_opt.unwrap();
-        eprintln!("Configured git filter, diff, and merge drivers for ring '{r}' in .git/config.");
-        eprintln!();
-        eprintln!("Add rules to .gitattributes for this ring:");
-        eprintln!(
-            "  secrets/{r}/** filter=agecrypt-{r} diff=agecrypt-{r} merge=agecrypt-{r} -text"
-        );
     }
 
     eprintln!(
@@ -251,15 +245,13 @@ pub(crate) fn cmd_unlock(
 
     git::crash_point("after_unlock_refresh");
 
-    let is_default = matches!(ring_opt, None | Some("default") | Some(""));
-    if is_default {
+    if let Some(r) = ring_opt.filter(|r| !r.is_empty() && *r != "default") {
         eprintln!(
-            "Repository unlocked successfully. Tracked secrets are now decrypted in your working tree."
+            "Repository ring '{r}' unlocked successfully. Tracked secrets are now decrypted in your working tree."
         );
     } else {
         eprintln!(
-            "Repository ring '{}' unlocked successfully. Tracked secrets are now decrypted in your working tree.",
-            ring_opt.unwrap()
+            "Repository unlocked successfully. Tracked secrets are now decrypted in your working tree."
         );
     }
     Ok(())

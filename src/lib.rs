@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 pub mod cli;
 pub mod crypto;
 pub mod format;

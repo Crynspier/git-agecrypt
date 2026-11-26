@@ -11,16 +11,16 @@ use super::GitRepo;
 use super::worktree::git_cmd_with_path;
 
 /// Validates that a ring name conforms to strict security grammar:
-/// - Must match ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$
+/// - Must match `^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`
 /// - Length must be between 1 and 64 characters
 /// - First character must be ASCII alphanumeric
 /// - Subsequent characters may only be ASCII alphanumeric, '_', '.', or '-'
 /// - Cannot equal "default", ".", or ".."
 /// - Cannot match Windows reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9)
 pub fn validate_ring_name(ring: &str) -> Result<()> {
-    if ring.is_empty() {
+    let Some(first) = ring.chars().next() else {
         return Err(anyhow!("Ring name cannot be empty"));
-    }
+    };
     if ring.len() > 64 {
         return Err(anyhow!(
             "Ring name '{}' exceeds maximum allowed length of 64 characters",
@@ -36,7 +36,6 @@ pub fn validate_ring_name(ring: &str) -> Result<()> {
         return Err(anyhow!("Ring name cannot be '.' or '..'"));
     }
 
-    let first = ring.chars().next().unwrap();
     if !first.is_ascii_alphanumeric() {
         return Err(anyhow!(
             "Ring name '{}' must start with an alphanumeric character [a-zA-Z0-9]",
@@ -119,8 +118,8 @@ impl GitRepo {
             return Ok(Vec::new());
         }
 
-        let is_default = matches!(ring, None | Some("default") | Some(""));
-        let target_ring = if is_default { "default" } else { ring.unwrap() };
+        let named_ring = ring.filter(|r| !r.is_empty() && *r != "default");
+        let target_ring = named_ring.unwrap_or("default");
 
         let content = fs::read_to_string(&gitattributes_path)?;
         let mut patterns = Vec::new();
@@ -134,10 +133,9 @@ impl GitRepo {
         }
 
         // Warnings for driver collisions or missing binary flags
-        let filter_needle = if is_default {
-            "filter=agecrypt".to_string()
-        } else {
-            format!("filter=agecrypt-{}", ring.unwrap())
+        let filter_needle = match named_ring {
+            Some(r) => format!("filter=agecrypt-{r}"),
+            None => "filter=agecrypt".to_string(),
         };
         for line in content.lines() {
             let trimmed = line.trim();
@@ -286,15 +284,14 @@ impl GitRepo {
         if paths.is_empty() {
             return Vec::new();
         }
-        let is_default = matches!(ring, None | Some("default") | Some(""));
-        let expected_filter = if is_default {
-            "agecrypt".to_string()
-        } else {
-            let r = ring.unwrap();
-            if validate_ring_name(r).is_err() {
-                return Vec::new();
+        let expected_filter = match ring.filter(|r| !r.is_empty() && *r != "default") {
+            None => "agecrypt".to_string(),
+            Some(r) => {
+                if validate_ring_name(r).is_err() {
+                    return Vec::new();
+                }
+                format!("agecrypt-{r}")
             }
-            format!("agecrypt-{r}")
         };
 
         let filters = self.get_file_filters_batch(paths);
@@ -365,15 +362,14 @@ impl GitRepo {
 
     /// Checks whether Git assigns the `agecrypt` (or ring-specific) filter to a file path.
     pub fn is_file_tracked_for_ring(&self, file_path: &str, ring: Option<&str>) -> bool {
-        let is_default = matches!(ring, None | Some("default") | Some(""));
-        let expected_filter = if is_default {
-            "agecrypt".to_string()
-        } else {
-            let r = ring.unwrap();
-            if validate_ring_name(r).is_err() {
-                return false;
+        let expected_filter = match ring.filter(|r| !r.is_empty() && *r != "default") {
+            None => "agecrypt".to_string(),
+            Some(r) => {
+                if validate_ring_name(r).is_err() {
+                    return false;
+                }
+                format!("agecrypt-{r}")
             }
-            format!("agecrypt-{r}")
         };
 
         if let Some(actual) = self.get_file_filter(file_path) {

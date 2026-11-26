@@ -520,29 +520,26 @@ pub fn find_semantic_conflicts(content: &[u8], file_path: &str) -> Vec<SemanticC
                 let key = k.trim().to_string();
                 let val_raw = v.trim();
 
-                if (val_raw.starts_with('"') || val_raw.starts_with('\''))
-                    && val_raw.len() >= 2
-                    && val_raw.ends_with(val_raw.chars().next().unwrap())
-                {
-                    let val = val_raw[1..val_raw.len() - 1].to_string();
-                    if let Some((prev_line, prev_val)) = seen_keys.get(&key) {
-                        if prev_val != &val {
-                            conflicts.push(SemanticConflict {
-                                key: key.clone(),
-                                prev_line: *prev_line,
-                                curr_line: line_idx + 1,
-                                prev_val: prev_val.clone(),
-                                curr_val: val,
-                            });
+                let first_quote = val_raw.chars().next().filter(|&c| c == '"' || c == '\'');
+                if let Some(quote_char) = first_quote {
+                    if val_raw.len() >= 2 && val_raw.ends_with(quote_char) {
+                        let val = val_raw[1..val_raw.len() - 1].to_string();
+                        if let Some((prev_line, prev_val)) = seen_keys.get(&key) {
+                            if prev_val != &val {
+                                conflicts.push(SemanticConflict {
+                                    key: key.clone(),
+                                    prev_line: *prev_line,
+                                    curr_line: line_idx + 1,
+                                    prev_val: prev_val.clone(),
+                                    curr_val: val,
+                                });
+                            }
+                        } else {
+                            seen_keys.insert(key, (line_idx + 1, val));
                         }
                     } else {
-                        seen_keys.insert(key, (line_idx + 1, val));
+                        in_multiline = Some((key, line_idx, quote_char, val_raw[1..].to_string()));
                     }
-                } else if (val_raw.starts_with('"') || val_raw.starts_with('\''))
-                    && (val_raw.len() == 1 || !val_raw.ends_with(val_raw.chars().next().unwrap()))
-                {
-                    let quote_char = val_raw.chars().next().unwrap();
-                    in_multiline = Some((key, line_idx, quote_char, val_raw[1..].to_string()));
                 } else {
                     let val = if let Some(idx) = val_raw.find('#') {
                         val_raw[..idx].trim().to_string()

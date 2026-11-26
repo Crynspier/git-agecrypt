@@ -139,7 +139,7 @@ sequenceDiagram
 
 ## 4. Complete Inventory of `unsafe` Blocks and OS Syscalls
 
-Every `unsafe` block in the workspace is compiler-isolated to **3 small OS FFI files**: `src/git/fs_security.rs`, `src/git/lock.rs`, and `src/commands/runtime.rs`. Every other module in the crate (`src/crypto.rs`, `src/merge.rs`, `src/shield.rs`, `src/github.rs`, `src/cli.rs`, all of `src/format/`, `src/git/{attrs,checks,recovery,worktree}.rs`, and `src/commands/{admin,filters,lifecycle,recipients,rotation}.rs`) enforces `#![forbid(unsafe_code)]` at compile time, and `src/main.rs` and `src/git/mod.rs` enforce `#![deny(unsafe_code)]`.
+Every `unsafe` block in the workspace is compiler-isolated to **3 small OS FFI files**: `src/git/fs_security.rs`, `src/git/lock.rs`, and `src/commands/runtime.rs`. Every other module in the crate (`src/crypto.rs`, `src/merge.rs`, `src/shield.rs`, `src/github.rs`, `src/cli.rs`, all of `src/format/`, `src/git/{attrs,checks,recovery,worktree}.rs`, and `src/commands/{admin,filters,lifecycle,recipients,rotation}.rs`) enforces `#![forbid(unsafe_code)]` at compile time, and `src/lib.rs`, `src/main.rs`, and `src/git/mod.rs` enforce `#![deny(unsafe_code)]`.
 
 | File & Location | Platform | Syscall / FFI API | Purpose | Safety Invariants & Failure Handling |
 | :--- | :--- | :--- | :--- | :--- |

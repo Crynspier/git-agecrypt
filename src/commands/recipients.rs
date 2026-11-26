@@ -146,15 +146,13 @@ pub(super) fn cmd_add_recipient_locked(
         }
 
         git::write_atomic_metadata_file(&dest, wrapped.as_bytes())?;
-        let is_default = matches!(ring_opt, None | Some("default") | Some(""));
-        if is_default {
-            eprintln!("Enrolled recipient '{label}' -> .git-agecrypt/keys/{filename}");
-        } else {
+        if let Some(r) = ring_opt.filter(|r| !r.is_empty() && *r != "default") {
             eprintln!(
-                "Enrolled recipient '{label}' in ring '{}' -> {}",
-                ring_opt.unwrap(),
+                "Enrolled recipient '{label}' in ring '{r}' -> {}",
                 dest.display()
             );
+        } else {
+            eprintln!("Enrolled recipient '{label}' -> .git-agecrypt/keys/{filename}");
         }
     }
 

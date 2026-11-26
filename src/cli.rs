@@ -38,7 +38,7 @@ pub enum Commands {
         #[arg(short, long, conflicts_with = "github")]
         identity: Option<String>,
 
-        /// GitHub username to fetch SSH public keys from (https://github.com/<username>.keys)
+        /// GitHub username to fetch SSH public keys from (`https://github.com/<username>.keys`)
         #[arg(long, conflicts_with = "identity")]
         github: Option<String>,
 
@@ -51,7 +51,7 @@ pub enum Commands {
         ring: Option<String>,
     },
 
-    /// Remove an enrolled recipient public key file (.git-agecrypt/keys/<NAME>.age)
+    /// Remove an enrolled recipient public key file (`.git-agecrypt/keys/<NAME>.age`)
     RemoveRecipient {
         /// Name of the recipient file to remove (with or without .age extension)
         name: String,
@@ -162,7 +162,7 @@ pub enum Commands {
         #[arg(long)]
         pre_push: bool,
 
-        /// Inspect incoming ref updates (<old_oid> <new_oid> <refname>) passed via stdin by git pre-receive hook
+        /// Inspect incoming ref updates (`<old_oid> <new_oid> <refname>`) passed via stdin by git pre-receive hook
         #[arg(long)]
         pre_receive: bool,
 

@@ -336,7 +336,12 @@ pub(crate) fn cmd_run(
                 }
             }
 
-            let master_key = master_key_opt.as_ref().unwrap();
+            let Some(master_key) = master_key_opt.as_ref() else {
+                return Err(anyhow!(
+                    "Master key unavailable to decrypt '{}'",
+                    path.display()
+                ));
+            };
             let id = age::x25519::Identity::from_str(master_key.as_str())
                 .map_err(|e| anyhow!("Invalid master key identity: {e}"))?;
             let decryptor = age::Decryptor::new(&bytes[..]).map_err(|e| {

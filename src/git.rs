@@ -131,7 +131,9 @@ pub fn open_pinned_secret_file(
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
         let full_path = parent_dir.join(file_name);
         let mut opts = fs::OpenOptions::new();
         opts.read(true).write(true);
@@ -140,12 +142,25 @@ pub fn open_pinned_secret_file(
         } else {
             opts.create(true);
         }
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
         opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
         let file = opts
             .open(&full_path)
             .with_context(|| format!("Failed to open pinned file {}", full_path.display()))?;
-        ensure_not_symlink_or_reparse(&full_path)?;
+        // Validate directly on the open handle (zero TOCTOU race with path swaps).
+        let meta = file.metadata().with_context(|| {
+            format!(
+                "Failed to inspect handle metadata for {}",
+                full_path.display()
+            )
+        })?;
+        if meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        {
+            return Err(anyhow!(
+                "Security violation: path '{}' is a symlink or reparse point, which is strictly prohibited for security-critical repository metadata",
+                full_path.display()
+            ));
+        }
         Ok(file)
     }
     #[cfg(not(any(unix, windows)))]
@@ -268,14 +283,81 @@ pub fn sync_dir(path: &Path) -> Result<()> {
 /// Ensures that a sensitive path is not a symlink, directory junction, or reparse point.
 /// This prevents symlink redirection attacks where an adversary swaps metadata or key paths.
 pub fn ensure_not_symlink_or_reparse(path: &Path) -> Result<()> {
-    if let Ok(meta) = path.symlink_metadata()
-        && meta.file_type().is_symlink()
-    {
-        return Err(anyhow!(
-            "Security violation: path '{}' is a symlink or reparse point, which is strictly prohibited for security-critical repository metadata",
-            path.display()
-        ));
+    if let Ok(meta) = path.symlink_metadata() {
+        #[cfg(windows)]
+        let is_reparse = {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            meta.file_type().is_symlink()
+                || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        };
+        #[cfg(not(windows))]
+        let is_reparse = meta.file_type().is_symlink();
+
+        if is_reparse {
+            return Err(anyhow!(
+                "Security violation: path '{}' is a symlink or reparse point, which is strictly prohibited for security-critical repository metadata",
+                path.display()
+            ));
+        }
     }
+    Ok(())
+}
+
+/// Writes sensitive local secret material (such as a rekey master-key backup) with strict
+/// owner-only permissions (`0o600` on Unix, explicit user-only ACL via `icacls` on Windows)
+/// established *before* writing secret bytes, followed by `sync_all()` and parent `sync_dir()`.
+pub fn write_restricted_secret_file(dest: &Path, contents: &[u8]) -> Result<()> {
+    let parent = dest
+        .parent()
+        .ok_or_else(|| anyhow!("Secret file '{}' has no parent directory", dest.display()))?;
+    let file_name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow!("Invalid secret filename '{}'", dest.display()))?;
+    fs::create_dir_all(parent)
+        .with_context(|| format!("Failed to create secret directory {}", parent.display()))?;
+    ensure_not_symlink_or_reparse(parent)?;
+    if dest.exists() {
+        ensure_not_symlink_or_reparse(dest)?;
+        fs::remove_file(dest)
+            .with_context(|| format!("Failed to remove existing secret file {}", dest.display()))?;
+    }
+
+    let mut file = open_pinned_secret_file(parent, file_name, true)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dest, fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(windows)]
+    {
+        let user = std::env::var("USERNAME")
+            .ok()
+            .filter(|u| !u.is_empty())
+            .ok_or_else(|| anyhow!("USERNAME is unavailable; cannot establish secret-file ACL"))?;
+        let path_str = dest.to_string_lossy().replace('/', "\\");
+        let grant_arg = format!("{user}:(R,W)");
+        let out = Command::new("icacls")
+            .arg(&path_str)
+            .arg("/inheritance:r")
+            .arg("/grant:r")
+            .arg(&grant_arg)
+            .output()
+            .with_context(|| format!("Could not run icacls on {}", dest.display()))?;
+        if !out.status.success() {
+            return Err(anyhow!(
+                "Failed to restrict permissions on {}: icacls exited {}: {}",
+                dest.display(),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    file.write_all(contents)?;
+    file.flush()?;
+    file.sync_all()?;
+    sync_dir(parent)?;
     Ok(())
 }
 
@@ -1236,71 +1318,71 @@ impl GitRepo {
             };
             let ls_out = git_cmd_with_path(&wt).args(["ls-files", "-z"]).output();
             if let Ok(out) = ls_out {
-                for path_slice in out.stdout.split(|&b| b == 0) {
-                    if !path_slice.is_empty() {
-                        let rel_path = String::from_utf8_lossy(path_slice);
-                        if repo_for_wt.is_file_tracked(&rel_path) {
-                            let full_path = wt.join(&*rel_path);
-                            if full_path.exists() {
-                                let is_empty = fs::metadata(&full_path)
-                                    .map(|m| m.len() == 0)
-                                    .unwrap_or(false);
-                                let should_resmudge = if is_empty {
-                                    // 0-byte truncated file from interrupted checkout:
-                                    // Verify that file modification is temporally correlated with the lock transaction (within 60s).
-                                    // Intentional user modifications made outside the transaction window are preserved!
-                                    let file_mtime =
-                                        fs::metadata(&full_path).and_then(|m| m.modified()).ok();
-                                    let within_crash_window = match (file_mtime, lock_mtime) {
-                                        (Some(f_time), Some(l_time)) => {
-                                            let diff = if f_time >= l_time {
-                                                f_time.duration_since(l_time).unwrap_or_default()
-                                            } else {
-                                                l_time.duration_since(f_time).unwrap_or_default()
-                                            };
-                                            diff.as_secs() <= 60
-                                        }
-                                        _ => true,
-                                    };
-
-                                    within_crash_window
-                                        && repo_for_wt.is_staged_blob_non_empty(&rel_path)
-                                } else if let Ok(mut f) = File::open(&full_path) {
-                                    let mut prefix = [0u8; AGE_HEADER_MAGIC.len()];
-                                    if let Ok(n) = f.read(&mut prefix) {
-                                        is_age_ciphertext(&prefix[..n])
+                let all_paths: Vec<String> = out
+                    .stdout
+                    .split(|&b| b == 0)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| String::from_utf8_lossy(s).to_string())
+                    .collect();
+                for rel_path in repo_for_wt.filter_tracked_paths(&all_paths) {
+                    let full_path = wt.join(&rel_path);
+                    if full_path.exists() {
+                        let is_empty = fs::metadata(&full_path)
+                            .map(|m| m.len() == 0)
+                            .unwrap_or(false);
+                        let should_resmudge = if is_empty {
+                            // 0-byte truncated file from interrupted checkout:
+                            // Verify that file modification is temporally correlated with the lock transaction (within 60s).
+                            // Intentional user modifications made outside the transaction window are preserved!
+                            let file_mtime =
+                                fs::metadata(&full_path).and_then(|m| m.modified()).ok();
+                            let within_crash_window = match (file_mtime, lock_mtime) {
+                                (Some(f_time), Some(l_time)) => {
+                                    let diff = if f_time >= l_time {
+                                        f_time.duration_since(l_time).unwrap_or_default()
                                     } else {
-                                        false
-                                    }
-                                } else {
-                                    false
-                                };
-
-                                if should_resmudge {
-                                    let orig_readonly = fs::metadata(&full_path)
-                                        .map(|m| m.permissions().readonly())
-                                        .unwrap_or(false);
-
-                                    if orig_readonly && let Ok(meta) = fs::metadata(&full_path) {
-                                        let mut perms = meta.permissions();
-                                        set_permissions_writable(&mut perms);
-                                        let _ = fs::set_permissions(&full_path, perms);
-                                    }
-
-                                    let _ = fs::remove_file(&full_path);
-                                    let _ = git_cmd_with_path(&wt)
-                                        .args(["checkout-index", "-f", "-u", "--", &*rel_path])
-                                        .status();
-
-                                    if orig_readonly
-                                        && full_path.exists()
-                                        && let Ok(meta) = fs::metadata(&full_path)
-                                    {
-                                        let mut perms = meta.permissions();
-                                        perms.set_readonly(true);
-                                        let _ = fs::set_permissions(&full_path, perms);
-                                    }
+                                        l_time.duration_since(f_time).unwrap_or_default()
+                                    };
+                                    diff.as_secs() <= 60
                                 }
+                                _ => true,
+                            };
+
+                            within_crash_window && repo_for_wt.is_staged_blob_non_empty(&rel_path)
+                        } else if let Ok(mut f) = File::open(&full_path) {
+                            let mut prefix = [0u8; AGE_HEADER_MAGIC.len()];
+                            if let Ok(n) = f.read(&mut prefix) {
+                                is_age_ciphertext(&prefix[..n])
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+
+                        if should_resmudge {
+                            let orig_readonly = fs::metadata(&full_path)
+                                .map(|m| m.permissions().readonly())
+                                .unwrap_or(false);
+
+                            if orig_readonly && let Ok(meta) = fs::metadata(&full_path) {
+                                let mut perms = meta.permissions();
+                                set_permissions_writable(&mut perms);
+                                let _ = fs::set_permissions(&full_path, perms);
+                            }
+
+                            let _ = fs::remove_file(&full_path);
+                            let _ = git_cmd_with_path(&wt)
+                                .args(["checkout-index", "-f", "-u", "--", &rel_path])
+                                .status();
+
+                            if orig_readonly
+                                && full_path.exists()
+                                && let Ok(meta) = fs::metadata(&full_path)
+                            {
+                                let mut perms = meta.permissions();
+                                perms.set_readonly(true);
+                                let _ = fs::set_permissions(&full_path, perms);
                             }
                         }
                     }
@@ -1647,78 +1729,79 @@ impl GitRepo {
             let ls_out = git_cmd_with_path(&wt).args(["ls-files", "-z"]).output();
 
             if let Ok(out) = ls_out {
-                for path_slice in out.stdout.split(|&b| b == 0) {
-                    if !path_slice.is_empty() {
-                        let rel_path = String::from_utf8_lossy(path_slice);
-                        if repo_for_wt.is_file_tracked(&rel_path) {
-                            let full_path = wt.join(&*rel_path);
-                            if full_path.exists() {
-                                let meta = fs::metadata(&full_path).ok();
-                                let is_readonly = meta
-                                    .as_ref()
-                                    .map(|m| m.permissions().readonly())
-                                    .unwrap_or(false);
+                let all_paths: Vec<String> = out
+                    .stdout
+                    .split(|&b| b == 0)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| String::from_utf8_lossy(s).to_string())
+                    .collect();
+                for rel_path in repo_for_wt.filter_tracked_paths(&all_paths) {
+                    let full_path = wt.join(&rel_path);
+                    if full_path.exists() {
+                        let meta = fs::metadata(&full_path).ok();
+                        let is_readonly = meta
+                            .as_ref()
+                            .map(|m| m.permissions().readonly())
+                            .unwrap_or(false);
 
-                                #[cfg(windows)]
-                                {
-                                    if is_readonly {
-                                        if let Some(m) = meta {
-                                            let orig = m.permissions();
-                                            let mut temp = orig.clone();
-                                            set_permissions_writable(&mut temp);
-                                            if fs::set_permissions(&full_path, temp).is_ok() {
-                                                let _ = fs::set_permissions(&full_path, orig);
-                                            } else {
-                                                return Err(anyhow!(
-                                                    "Tracked secret file '{}' in worktree '{}' has read-only permissions that cannot be toggled.",
-                                                    rel_path,
-                                                    wt.display()
-                                                ));
-                                            }
-                                        }
+                        #[cfg(windows)]
+                        {
+                            if is_readonly {
+                                if let Some(m) = meta {
+                                    let orig = m.permissions();
+                                    let mut temp = orig.clone();
+                                    set_permissions_writable(&mut temp);
+                                    if fs::set_permissions(&full_path, temp).is_ok() {
+                                        let _ = fs::set_permissions(&full_path, orig);
                                     } else {
-                                        match fs::OpenOptions::new().write(true).open(&full_path) {
-                                            Ok(_) => {}
-                                            Err(err) => {
-                                                if err.raw_os_error() == Some(32) {
-                                                    return Err(anyhow!(
-                                                        "Tracked secret file '{}' in worktree '{}' is locked by another process (sharing violation). \
-                                                         Please close any application holding this file open before locking.",
-                                                        rel_path,
-                                                        wt.display()
-                                                    ));
-                                                }
-                                            }
-                                        }
+                                        return Err(anyhow!(
+                                            "Tracked secret file '{}' in worktree '{}' has read-only permissions that cannot be toggled.",
+                                            rel_path,
+                                            wt.display()
+                                        ));
                                     }
                                 }
-
-                                #[cfg(not(windows))]
-                                {
-                                    if is_readonly {
-                                        if let Some(parent) = full_path.parent()
-                                            && let Ok(parent_meta) = fs::metadata(parent)
-                                            && parent_meta.permissions().readonly()
-                                        {
+                            } else {
+                                match fs::OpenOptions::new().write(true).open(&full_path) {
+                                    Ok(_) => {}
+                                    Err(err) => {
+                                        if err.raw_os_error() == Some(32) {
                                             return Err(anyhow!(
-                                                "Parent directory of read-only secret file '{}' in worktree '{}' is not writable.",
+                                                "Tracked secret file '{}' in worktree '{}' is locked by another process (sharing violation). \
+                                                 Please close any application holding this file open before locking.",
                                                 rel_path,
                                                 wt.display()
                                             ));
                                         }
-                                    } else {
-                                        match fs::OpenOptions::new().write(true).open(&full_path) {
-                                            Ok(_) => {}
-                                            Err(err) => {
-                                                return Err(anyhow!(
-                                                    "Tracked secret file '{}' in worktree '{}' cannot be written to ({}). \
-                                                     Please close any application or process holding this file open before locking.",
-                                                    rel_path,
-                                                    wt.display(),
-                                                    err
-                                                ));
-                                            }
-                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        #[cfg(not(windows))]
+                        {
+                            if is_readonly {
+                                if let Some(parent) = full_path.parent()
+                                    && let Ok(parent_meta) = fs::metadata(parent)
+                                    && parent_meta.permissions().readonly()
+                                {
+                                    return Err(anyhow!(
+                                        "Parent directory of read-only secret file '{}' in worktree '{}' is not writable.",
+                                        rel_path,
+                                        wt.display()
+                                    ));
+                                }
+                            } else {
+                                match fs::OpenOptions::new().write(true).open(&full_path) {
+                                    Ok(_) => {}
+                                    Err(err) => {
+                                        return Err(anyhow!(
+                                            "Tracked secret file '{}' in worktree '{}' cannot be written to ({}). \
+                                             Please close any application or process holding this file open before locking.",
+                                            rel_path,
+                                            wt.display(),
+                                            err
+                                        ));
                                     }
                                 }
                             }
@@ -1771,17 +1854,14 @@ impl GitRepo {
                     common_dir: self.common_dir.clone(),
                 };
                 if let Ok(out) = git_cmd_with_path(&wt).args(["ls-files", "-z"]).output() {
-                    for path_slice in out.stdout.split(|&b| b == 0) {
-                        if !path_slice.is_empty() {
-                            let rel_path = String::from_utf8_lossy(path_slice);
-                            if repo_for_wt.is_file_tracked_for_ring(&rel_path, ring) {
-                                journal_content.push_str(&format!(
-                                    "{}\t{}\n",
-                                    wt.display(),
-                                    rel_path
-                                ));
-                            }
-                        }
+                    let all_paths: Vec<String> = out
+                        .stdout
+                        .split(|&b| b == 0)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| String::from_utf8_lossy(s).to_string())
+                        .collect();
+                    for rel_path in repo_for_wt.filter_tracked_paths_for_ring(&all_paths, ring) {
+                        journal_content.push_str(&format!("{}\t{}\n", wt.display(), rel_path));
                     }
                 }
             }
@@ -2377,6 +2457,141 @@ impl GitRepo {
         false
     }
 
+    /// Batch-queries Git's `filter` attribute for many paths in a single `git check-attr --stdin -z`
+    /// subprocess instead of spawning one process per file (eliminates O(N) subprocess overhead).
+    pub fn get_file_filters_batch(
+        &self,
+        paths: &[String],
+    ) -> std::collections::HashMap<String, String> {
+        let mut results = std::collections::HashMap::new();
+        if paths.is_empty() {
+            return results;
+        }
+
+        let normalized_paths: Vec<String> = paths
+            .iter()
+            .map(|p| p.trim_matches('"').trim_matches('\'').replace('\\', "/"))
+            .collect();
+
+        let mut child = match git_cmd_with_path(&self.root)
+            .args(["check-attr", "--stdin", "-z", "filter"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(_) => return results,
+        };
+
+        // Write stdin on a scoped thread so large path lists never deadlock against stdout pipe buffering.
+        let stdin_opt = child.stdin.take();
+        let output_res = std::thread::scope(|s| {
+            let writer_handle = s.spawn(move || {
+                if let Some(mut stdin) = stdin_opt {
+                    let mut buf = Vec::with_capacity(normalized_paths.len() * 32);
+                    for p in &normalized_paths {
+                        buf.extend_from_slice(p.as_bytes());
+                        buf.push(0);
+                    }
+                    let _ = stdin.write_all(&buf);
+                }
+            });
+            let out = child.wait_with_output();
+            let _ = writer_handle.join();
+            out
+        });
+
+        if let Ok(output) = output_res
+            && output.status.success()
+        {
+            // Output format with `-z`: <path>\0<attribute>\0<value>\0 repeated
+            let mut fields = output.stdout.split(|&b| b == 0);
+            while let (Some(path_bytes), Some(_attr_bytes), Some(val_bytes)) =
+                (fields.next(), fields.next(), fields.next())
+            {
+                if path_bytes.is_empty() {
+                    continue;
+                }
+                let path = String::from_utf8_lossy(path_bytes).replace('\\', "/");
+                let val = String::from_utf8_lossy(val_bytes).trim().to_string();
+                if val != "unspecified" && val != "unset" {
+                    results.insert(path, val);
+                }
+            }
+        }
+        results
+    }
+
+    /// Batch version of `is_file_tracked`: returns only paths governed by any `agecrypt` ring filter.
+    pub fn filter_tracked_paths(&self, paths: &[String]) -> Vec<String> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let filters = self.get_file_filters_batch(paths);
+        let fallback_patterns = self.get_tracked_patterns().unwrap_or_default();
+        paths
+            .iter()
+            .filter(|p| {
+                let norm = p.trim_matches('"').trim_matches('\'').replace('\\', "/");
+                if let Some(actual) = filters.get(&norm) {
+                    if actual == "agecrypt" {
+                        return true;
+                    }
+                    if let Some(ring_suffix) = actual.strip_prefix("agecrypt-")
+                        && !ring_suffix.is_empty()
+                        && validate_ring_name(ring_suffix).is_ok()
+                    {
+                        return true;
+                    }
+                }
+                self.matches_tracked_pattern(&norm, &fallback_patterns)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Batch version of `is_file_tracked_for_ring`: returns only paths governed by the specified ring.
+    pub fn filter_tracked_paths_for_ring(
+        &self,
+        paths: &[String],
+        ring: Option<&str>,
+    ) -> Vec<String> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let is_default = matches!(ring, None | Some("default") | Some(""));
+        let expected_filter = if is_default {
+            "agecrypt".to_string()
+        } else {
+            let r = ring.unwrap();
+            if validate_ring_name(r).is_err() {
+                return Vec::new();
+            }
+            format!("agecrypt-{r}")
+        };
+
+        let filters = self.get_file_filters_batch(paths);
+        let fallback_patterns = self.get_tracked_patterns_for_ring(ring).unwrap_or_default();
+
+        paths
+            .iter()
+            .filter(|p| {
+                let norm = p.trim_matches('"').trim_matches('\'').replace('\\', "/");
+                if let Some(actual) = filters.get(&norm) {
+                    if actual == &expected_filter {
+                        return true;
+                    }
+                    if actual == "agecrypt" || actual.starts_with("agecrypt-") {
+                        return false;
+                    }
+                }
+                self.matches_tracked_pattern(&norm, &fallback_patterns)
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Gets the filter attribute value configured for `file_path`.
     pub fn get_file_filter(&self, file_path: &str) -> Option<String> {
         let clean = file_path.trim_matches('"').trim_matches('\'');
@@ -2694,12 +2909,22 @@ impl GitRepo {
         let mut corrupted_files = Vec::new();
         let mut untracked_secret_files = Vec::new();
 
+        // Batch-query filter attributes for all staged paths in a single subprocess.
+        let filters_map = self.get_file_filters_batch(&paths_to_check);
+        let fallback_patterns = self.get_tracked_patterns().unwrap_or_default();
+
         for path_str in paths_to_check {
-            let filter_name = self.get_file_filter(&path_str);
+            let norm_key = path_str
+                .trim_matches('"')
+                .trim_matches('\'')
+                .replace('\\', "/");
+            let filter_name = filters_map.get(&norm_key).cloned();
             let is_tracked = if let Some(ref f) = filter_name {
-                f == "agecrypt" || f.starts_with("agecrypt-")
+                f == "agecrypt"
+                    || f.strip_prefix("agecrypt-")
+                        .is_some_and(|r| !r.is_empty() && validate_ring_name(r).is_ok())
             } else {
-                self.is_file_tracked(&path_str)
+                self.matches_tracked_pattern(&norm_key, &fallback_patterns)
             };
             if is_tracked {
                 // Symlink / gitlink guard: Symlinks (mode 120000) contain target path string,
@@ -2989,9 +3214,9 @@ impl GitRepo {
                                 .collect::<Vec<_>>()
                         }
                         _ => {
-                            // Fallback: list all commits on local_commit
+                            // Fallback: list all commits reachable from local_commit (no arbitrary -n 100 cap)
                             let out2 = git_cmd_with_path(&self.root)
-                                .args(["rev-list", &local_commit, "-n", "100"])
+                                .args(["rev-list", &local_commit])
                                 .output();
                             if let Ok(o2) = out2 {
                                 String::from_utf8_lossy(&o2.stdout)
@@ -3022,6 +3247,12 @@ impl GitRepo {
                 };
 
             for commit in &commits {
+                let mut rule_violations = Vec::new();
+                let commit_rules = self.load_commit_rules(commit, "pre-push", &mut rule_violations);
+                if let Some(first_err) = rule_violations.first() {
+                    return Err(anyhow!("Push rejected: {first_err}"));
+                }
+
                 // List files touched in this commit with raw modes, SHAs, and rename detection (-M)
                 let diff_out = git_cmd_with_path(&self.root)
                     .args([
@@ -3098,10 +3329,23 @@ impl GitRepo {
                         }
 
                         let norm_path = path_str.replace('\\', "/");
+                        if !is_shell_safe_repo_path(&norm_path) {
+                            return Err(anyhow!(
+                                "Push rejected: unsafe filename '{norm_path}' for Git driver shell expansion in commit '{commit}'"
+                            ));
+                        }
+
+                        let is_path_tracked = |p: &str| -> bool {
+                            if !commit_rules.is_empty() {
+                                crate::format::match_path_to_ring(p, &commit_rules).is_some()
+                            } else {
+                                self.is_file_tracked(p)
+                            }
+                        };
+
                         if let Some(old_p) = old_path_opt {
                             let norm_old = old_p.replace('\\', "/");
-                            if self.is_file_tracked(&norm_old) && !self.is_file_tracked(&norm_path)
-                            {
+                            if is_path_tracked(&norm_old) && !is_path_tracked(&norm_path) {
                                 eprintln!();
                                 eprintln!(
                                     "================================================================================"
@@ -3124,7 +3368,7 @@ impl GitRepo {
                             }
                         }
 
-                        if !self.is_file_tracked(&norm_path) {
+                        if !is_path_tracked(&norm_path) {
                             continue;
                         }
 
@@ -3188,12 +3432,16 @@ impl GitRepo {
             }
 
             // Verify that all tracked secrets present in the target tip commit can be decrypted with active master key
+            let mut tip_rule_violations = Vec::new();
+            let tip_rules =
+                self.load_commit_rules(&local_commit, "pre-push", &mut tip_rule_violations);
             let tree_out = git_cmd_with_path(&self.root)
                 .args(["ls-tree", "-r", "-z", &local_commit])
                 .output();
             if let Ok(to) = tree_out
                 && to.status.success()
             {
+                let mut tip_blobs: Vec<(String, String)> = Vec::new();
                 for slice in to.stdout.split(|&b| b == 0) {
                     if slice.is_empty() {
                         continue;
@@ -3201,61 +3449,82 @@ impl GitRepo {
                     let line_str = String::from_utf8_lossy(slice);
                     if let Some((meta, path)) = line_str.split_once('\t') {
                         let parts: Vec<&str> = meta.split_whitespace().collect();
-                        if parts.len() >= 3 && parts[1] == "blob" {
-                            if parts[0] == "120000" {
-                                // Symlinks contain target path text, not secret payloads
-                                continue;
-                            }
-                            let sha = parts[2];
-                            let norm_path = path.replace('\\', "/");
-                            let filter_name = self.get_file_filter(&norm_path);
-                            let is_tracked = if let Some(ref f) = filter_name {
-                                f == "agecrypt" || f.starts_with("agecrypt-")
-                            } else {
-                                self.is_file_tracked(&norm_path)
-                            };
-                            if is_tracked {
-                                let file_ring = filter_name.as_ref().and_then(|f| {
-                                    f.strip_prefix("agecrypt-").map(|r| r.to_string())
-                                });
-                                let file_master_id = if let Ok(Some(k)) =
-                                    self.read_local_master_key_for_ring(file_ring.as_deref())
-                                {
-                                    age::x25519::Identity::from_str(&k).ok()
-                                } else {
-                                    None
-                                };
+                        if parts.len() >= 3 && parts[1] == "blob" && parts[0] != "120000" {
+                            tip_blobs.push((parts[2].to_string(), path.replace('\\', "/")));
+                        }
+                    }
+                }
+                let tip_paths: Vec<String> = tip_blobs.iter().map(|(_, p)| p.clone()).collect();
+                let tip_filters = if tip_rules.is_empty() {
+                    self.get_file_filters_batch(&tip_paths)
+                } else {
+                    std::collections::HashMap::new()
+                };
+                let fallback_patterns = if tip_rules.is_empty() {
+                    self.get_tracked_patterns().unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
 
-                                if let Some(ref id) = file_master_id
-                                    && let Some(header) = self.read_blob_header(sha, 64 * 1024)
-                                    && let Ok(decryptor) = age::Decryptor::new(&header[..])
-                                    && let Err(age::DecryptError::NoMatchingKeys) =
-                                        decryptor.decrypt(std::iter::once(id as &dyn age::Identity))
-                                {
-                                    eprintln!();
-                                    eprintln!(
-                                        "================================================================================"
-                                    );
-                                    eprintln!(
-                                        "  CRITICAL SECURITY ALERT: SECRET ENCRYPTED WITH REVOKED/HISTORICAL KEY!"
-                                    );
-                                    eprintln!(
-                                        "================================================================================"
-                                    );
-                                    eprintln!(
-                                        "Target branch tip '{local_commit}' contains a secret encrypted under a revoked or historical key: '{norm_path}'"
-                                    );
-                                    eprintln!(
-                                        "Run 'git-agecrypt rewrap {norm_path}' to re-encrypt under the active master key before pushing."
-                                    );
-                                    eprintln!(
-                                        "================================================================================"
-                                    );
-                                    return Err(anyhow!(
-                                        "Push rejected: secret in tip commit '{local_commit}' encrypted under revoked key: '{norm_path}'"
-                                    ));
-                                }
-                            }
+                for (sha, norm_path) in tip_blobs {
+                    let (is_tracked, file_ring): (bool, Option<String>) = if !tip_rules.is_empty() {
+                        match crate::format::match_path_to_ring(&norm_path, &tip_rules) {
+                            Some(r) if r == "default" => (true, None),
+                            Some(r) => (true, Some(r)),
+                            None => (false, None),
+                        }
+                    } else if let Some(f) = tip_filters.get(&norm_path) {
+                        if f == "agecrypt" {
+                            (true, None)
+                        } else if let Some(r) = f.strip_prefix("agecrypt-") {
+                            (true, Some(r.to_string()))
+                        } else {
+                            (false, None)
+                        }
+                    } else {
+                        (
+                            self.matches_tracked_pattern(&norm_path, &fallback_patterns),
+                            None,
+                        )
+                    };
+
+                    if is_tracked {
+                        let file_master_id = if let Ok(Some(k)) =
+                            self.read_local_master_key_for_ring(file_ring.as_deref())
+                        {
+                            age::x25519::Identity::from_str(&k).ok()
+                        } else {
+                            None
+                        };
+
+                        if let Some(ref id) = file_master_id
+                            && let Some(header) = self.read_blob_header(&sha, 64 * 1024)
+                            && let Ok(decryptor) = age::Decryptor::new(&header[..])
+                            && let Err(age::DecryptError::NoMatchingKeys) =
+                                decryptor.decrypt(std::iter::once(id as &dyn age::Identity))
+                        {
+                            eprintln!();
+                            eprintln!(
+                                "================================================================================"
+                            );
+                            eprintln!(
+                                "  CRITICAL SECURITY ALERT: SECRET ENCRYPTED WITH REVOKED/HISTORICAL KEY!"
+                            );
+                            eprintln!(
+                                "================================================================================"
+                            );
+                            eprintln!(
+                                "Target branch tip '{local_commit}' contains a secret encrypted under a revoked or historical key: '{norm_path}'"
+                            );
+                            eprintln!(
+                                "Run 'git-agecrypt rewrap {norm_path}' to re-encrypt under the active master key before pushing."
+                            );
+                            eprintln!(
+                                "================================================================================"
+                            );
+                            return Err(anyhow!(
+                                "Push rejected: secret in tip commit '{local_commit}' encrypted under revoked key: '{norm_path}'"
+                            ));
                         }
                     }
                 }
@@ -3273,9 +3542,7 @@ impl GitRepo {
             .output()
             .context("Failed to check git status")?;
 
-        let is_target = |path: &str| -> bool { self.is_file_tracked_for_ring(path, ring) };
-
-        let mut dirty_secrets = Vec::new();
+        let mut candidate_paths = Vec::new();
         let bytes = &status_out.stdout;
         let mut idx = 0;
         while idx < bytes.len() {
@@ -3304,19 +3571,14 @@ impl GitRepo {
                     let orig_path = String::from_utf8_lossy(&bytes[idx..orig_end]).to_string();
                     idx = orig_end + 1;
 
-                    // If EITHER the new destination path or the original path is a tracked secret, record it!
-                    if is_target(&file_path) {
-                        dirty_secrets.push(file_path);
-                    }
-                    if is_target(&orig_path) {
-                        dirty_secrets.push(orig_path);
-                    }
-                } else if is_target(&file_path) {
-                    dirty_secrets.push(file_path);
+                    candidate_paths.push(file_path);
+                    candidate_paths.push(orig_path);
+                } else {
+                    candidate_paths.push(file_path);
                 }
             }
         }
-        Ok(dirty_secrets)
+        Ok(self.filter_tracked_paths_for_ring(&candidate_paths, ring))
     }
 
     /// Returns a list of tracked NON-SECRET files that currently have unstaged/uncommitted changes.
@@ -3338,7 +3600,7 @@ impl GitRepo {
                 || norm.starts_with(".git/")
         };
 
-        let mut dirty_non_secrets = Vec::new();
+        let mut candidate_paths = Vec::new();
         let bytes = &status_out.stdout;
         let mut idx = 0;
         while idx < bytes.len() {
@@ -3370,18 +3632,25 @@ impl GitRepo {
                     let orig_path = String::from_utf8_lossy(&bytes[idx..orig_end]).to_string();
                     idx = orig_end + 1;
 
-                    if !is_agecrypt_meta(&file_path) && !self.is_file_tracked(&file_path) {
-                        dirty_non_secrets.push(file_path);
+                    if !is_agecrypt_meta(&file_path) {
+                        candidate_paths.push(file_path);
                     }
-                    if !is_agecrypt_meta(&orig_path) && !self.is_file_tracked(&orig_path) {
-                        dirty_non_secrets.push(orig_path);
+                    if !is_agecrypt_meta(&orig_path) {
+                        candidate_paths.push(orig_path);
                     }
-                } else if !is_agecrypt_meta(&file_path) && !self.is_file_tracked(&file_path) {
-                    dirty_non_secrets.push(file_path);
+                } else if !is_agecrypt_meta(&file_path) {
+                    candidate_paths.push(file_path);
                 }
             }
         }
-        Ok(dirty_non_secrets)
+        let tracked_set: std::collections::HashSet<String> = self
+            .filter_tracked_paths(&candidate_paths)
+            .into_iter()
+            .collect();
+        Ok(candidate_paths
+            .into_iter()
+            .filter(|p| !tracked_set.contains(p))
+            .collect())
     }
 
     /// Refreshes the working tree non-destructively by default.
@@ -3419,6 +3688,7 @@ impl GitRepo {
         };
 
         if let Ok(out) = ls_out {
+            let mut non_sparse_paths = Vec::new();
             for path_slice in out.stdout.split(|&b| b == 0) {
                 if !path_slice.is_empty() {
                     let entry_str = String::from_utf8_lossy(path_slice);
@@ -3433,50 +3703,47 @@ impl GitRepo {
                     if flag == 'S' || flag == 's' {
                         continue;
                     }
+                    non_sparse_paths.push(rel_path.to_string());
+                }
+            }
 
-                    // Scoped ring check: only checkout files belonging to the specified ring
-                    let should_refresh = self.is_file_tracked_for_ring(rel_path, ring);
-
-                    if should_refresh {
-                        let full_path = self.root.join(rel_path);
-                        if let Some(ref active_id) = active_master_id
-                            && full_path.is_file()
-                            && let Ok(disk_bytes) = fs::read(&full_path)
-                        {
-                            let disk_prefix_len =
-                                std::cmp::min(disk_bytes.len(), AGE_HEADER_MAGIC.len());
-                            let disk_is_cipher = is_age_ciphertext(&disk_bytes[..disk_prefix_len]);
-                            let clean_rel = rel_path.replace('\\', "/");
-                            let blob_ref = format!(":0:{}", clean_rel.trim_start_matches('/'));
-                            if !disk_is_cipher
-                                && let Some(idx_header) =
-                                    self.read_blob_header(&blob_ref, 64 * 1024)
-                                && let Ok(decryptor) = age::Decryptor::new(&idx_header[..])
-                                && let Err(age::DecryptError::NoMatchingKeys) = decryptor
-                                    .decrypt(std::iter::once(active_id as &dyn age::Identity))
-                            {
-                                // Working-tree file is already decrypted plaintext, while the index blob
-                                // is still encrypted under a pre-rotation key (e.g. after an interrupted rekey).
-                                // Preserve the working-tree plaintext and renormalize the index under the active key.
-                                files_to_renormalize.push(rel_path.to_string());
-                                continue;
-                            }
-                        }
-
-                        if full_path.exists() {
-                            if let Ok(meta) = fs::metadata(&full_path)
-                                && meta.permissions().readonly()
-                            {
-                                readonly_paths.push(full_path.clone());
-                                let mut perms = meta.permissions();
-                                set_permissions_writable(&mut perms);
-                                let _ = fs::set_permissions(&full_path, perms);
-                            }
-                            let _ = fs::remove_file(&full_path);
-                        }
-                        files_to_checkout.push(rel_path.to_string());
+            // Batch-filter paths belonging to the target ring via one `git check-attr --stdin -z` call
+            for rel_path in self.filter_tracked_paths_for_ring(&non_sparse_paths, ring) {
+                let full_path = self.root.join(&rel_path);
+                if let Some(ref active_id) = active_master_id
+                    && full_path.is_file()
+                    && let Ok(disk_bytes) = fs::read(&full_path)
+                {
+                    let disk_prefix_len = std::cmp::min(disk_bytes.len(), AGE_HEADER_MAGIC.len());
+                    let disk_is_cipher = is_age_ciphertext(&disk_bytes[..disk_prefix_len]);
+                    let clean_rel = rel_path.replace('\\', "/");
+                    let blob_ref = format!(":0:{}", clean_rel.trim_start_matches('/'));
+                    if !disk_is_cipher
+                        && let Some(idx_header) = self.read_blob_header(&blob_ref, 64 * 1024)
+                        && let Ok(decryptor) = age::Decryptor::new(&idx_header[..])
+                        && let Err(age::DecryptError::NoMatchingKeys) =
+                            decryptor.decrypt(std::iter::once(active_id as &dyn age::Identity))
+                    {
+                        // Working-tree file is already decrypted plaintext, while the index blob
+                        // is still encrypted under a pre-rotation key (e.g. after an interrupted rekey).
+                        // Preserve the working-tree plaintext and renormalize the index under the active key.
+                        files_to_renormalize.push(rel_path);
+                        continue;
                     }
                 }
+
+                if full_path.exists() {
+                    if let Ok(meta) = fs::metadata(&full_path)
+                        && meta.permissions().readonly()
+                    {
+                        readonly_paths.push(full_path.clone());
+                        let mut perms = meta.permissions();
+                        set_permissions_writable(&mut perms);
+                        let _ = fs::set_permissions(&full_path, perms);
+                    }
+                    let _ = fs::remove_file(&full_path);
+                }
+                files_to_checkout.push(rel_path);
             }
         }
 
@@ -3768,6 +4035,21 @@ mod tests {
                 !s.contains('/'),
                 "UNC path must not contain forward slashes: {s}"
             );
+        }
+    }
+
+    #[test]
+    fn test_write_restricted_secret_file_roundtrip() {
+        let temp = tempfile::tempdir().expect("Failed to create tempdir");
+        let dest = temp.path().join("backup").join("repo.key");
+        let payload = b"AGE-SECRET-KEY-1TESTSECRETKEYVALUE\n";
+        write_restricted_secret_file(&dest, payload).expect("write_restricted_secret_file failed");
+        assert_eq!(fs::read(&dest).unwrap(), payload);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
         }
     }
 }

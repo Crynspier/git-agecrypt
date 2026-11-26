@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use tempfile::NamedTempFile;
+use zeroize::Zeroize;
 
 use crate::crypto::{clean_stream, smudge_stream};
 
@@ -39,49 +40,106 @@ fn detect_crlf(path: &Path) -> Result<bool> {
     Ok(buf[..n].windows(2).any(|w| w == b"\r\n"))
 }
 
-/// Normalizes CRLF (\r\n) to LF (\n) in-place with bounded memory.
-fn strip_cr_in_place(path: &Path) -> Result<()> {
-    let data = fs::read(path)?;
-    if !data.contains(&b'\r') {
-        return Ok(());
-    }
-    let mut out = Vec::with_capacity(data.len());
-    let mut prev_cr = false;
-    for &b in &data {
-        if prev_cr {
-            if b == b'\n' {
-                out.push(b'\n');
-                prev_cr = false;
-                continue;
-            } else {
-                out.push(b'\r');
-                prev_cr = false;
+/// Normalizes CRLF (\r\n) to LF (\n) using streaming 64 KiB chunks (O(1) RAM) into a fresh
+/// temporary file, avoiding in-place rename-over-open-handle failures on Windows.
+fn strip_cr_streaming(target: &mut NamedTempFile, temp_dir: Option<&Path>) -> Result<()> {
+    let mut new_temp = match temp_dir {
+        Some(dir) => NamedTempFile::new_in(dir),
+        None => match target.path().parent() {
+            Some(p) if !p.as_os_str().is_empty() => NamedTempFile::new_in(p),
+            _ => NamedTempFile::new(),
+        },
+    }?;
+    let mut modified = false;
+
+    {
+        let mut reader = BufReader::new(File::open(target.path())?);
+        let mut writer = BufWriter::new(&mut new_temp);
+        let mut buf = [0u8; 64 * 1024];
+        let mut out = Vec::with_capacity(64 * 1024);
+        let mut prev_cr = false;
+
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
             }
+            out.clear();
+            for &b in &buf[..n] {
+                if prev_cr {
+                    if b == b'\n' {
+                        out.push(b'\n');
+                        modified = true;
+                        prev_cr = false;
+                        continue;
+                    } else {
+                        out.push(b'\r');
+                        prev_cr = false;
+                    }
+                }
+                if b == b'\r' {
+                    prev_cr = true;
+                } else {
+                    out.push(b);
+                }
+            }
+            writer.write_all(&out)?;
         }
-        if b == b'\r' {
-            prev_cr = true;
-        } else {
-            out.push(b);
+        if prev_cr {
+            writer.write_all(b"\r")?;
         }
+        writer.flush()?;
+        buf.zeroize();
+        out.zeroize();
     }
-    if prev_cr {
-        out.push(b'\r');
+
+    if modified {
+        *target = new_temp;
     }
-    fs::write(path, &out)?;
     Ok(())
 }
 
-/// Converts LF (\n) to CRLF (\r\n) in-place with bounded memory.
-fn convert_lf_to_crlf_in_place(path: &Path) -> Result<()> {
-    let data = fs::read(path)?;
-    let mut out = Vec::with_capacity(data.len() + data.len() / 20);
-    for &b in &data {
-        if b == b'\n' {
-            out.push(b'\r');
+/// Converts LF (\n) to CRLF (\r\n) using streaming 64 KiB chunks (O(1) RAM) into a fresh
+/// temporary file, avoiding in-place rename-over-open-handle failures on Windows.
+fn convert_lf_to_crlf_streaming(target: &mut NamedTempFile, temp_dir: Option<&Path>) -> Result<()> {
+    let mut new_temp = match temp_dir {
+        Some(dir) => NamedTempFile::new_in(dir),
+        None => match target.path().parent() {
+            Some(p) if !p.as_os_str().is_empty() => NamedTempFile::new_in(p),
+            _ => NamedTempFile::new(),
+        },
+    }?;
+    let mut modified = false;
+
+    {
+        let mut reader = BufReader::new(File::open(target.path())?);
+        let mut writer = BufWriter::new(&mut new_temp);
+        let mut buf = [0u8; 64 * 1024];
+        let mut out = Vec::with_capacity(64 * 1024 + 4096);
+
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            out.clear();
+            for &b in &buf[..n] {
+                if b == b'\n' {
+                    out.push(b'\r');
+                    modified = true;
+                }
+                out.push(b);
+            }
+            writer.write_all(&out)?;
         }
-        out.push(b);
+        writer.flush()?;
+        buf.zeroize();
+        out.zeroize();
     }
-    fs::write(path, &out)?;
+
+    if modified {
+        *target = new_temp;
+    }
     Ok(())
 }
 
@@ -163,9 +221,9 @@ pub fn run_3way_merge(
     temp_dir: Option<&Path>,
 ) -> Result<i32> {
     // 1. Decrypt all 3 versions to temporary files
-    let temp_base = decrypt_to_temp(base, identity, temp_dir)?;
-    let temp_ours = decrypt_to_temp(ours, identity, temp_dir)?;
-    let temp_theirs = decrypt_to_temp(theirs, identity, temp_dir)?;
+    let mut temp_base = decrypt_to_temp(base, identity, temp_dir)?;
+    let mut temp_ours = decrypt_to_temp(ours, identity, temp_dir)?;
+    let mut temp_theirs = decrypt_to_temp(theirs, identity, temp_dir)?;
 
     // 2. Resource & binary collision guards:
     let base_len = fs::metadata(temp_base.path())?.len();
@@ -204,9 +262,9 @@ pub fn run_3way_merge(
     // Detect whether our working copy (%A) uses CRLF, normalize all three to LF for the merge,
     // and restore CRLF if %A originally used CRLF. All normalization streams via disk to guarantee O(1) RAM.
     let ours_uses_crlf = detect_crlf(temp_ours.path())?;
-    strip_cr_in_place(temp_base.path())?;
-    strip_cr_in_place(temp_ours.path())?;
-    strip_cr_in_place(temp_theirs.path())?;
+    strip_cr_streaming(&mut temp_base, temp_dir)?;
+    strip_cr_streaming(&mut temp_ours, temp_dir)?;
+    strip_cr_streaming(&mut temp_theirs, temp_dir)?;
 
     let base_has_markers = file_contains_conflict_markers(temp_base.path())?;
 
@@ -242,9 +300,9 @@ pub fn run_3way_merge(
     // Line-ending canonicalization: git merge-file on Windows writes conflict markers with \r\n,
     // which can cause double-CR (\r\r\n) or mixed line endings when %A used LF.
     // Strip all \r before \n to canonicalize to pure LF first, then conditionally convert to CRLF if %A used CRLF.
-    strip_cr_in_place(temp_ours.path())?;
+    strip_cr_streaming(&mut temp_ours, temp_dir)?;
     if ours_uses_crlf {
-        convert_lf_to_crlf_in_place(temp_ours.path())?;
+        convert_lf_to_crlf_streaming(&mut temp_ours, temp_dir)?;
     }
 
     // 4. Determine final merge status:
@@ -510,6 +568,20 @@ pub fn find_semantic_conflicts(content: &[u8], file_path: &str) -> Vec<SemanticC
     conflicts
 }
 
+/// Formats a redacted warning message for semantic conflicts without exposing secret values.
+pub fn format_semantic_conflict_warning(file_path: &str, conflicts: &[SemanticConflict]) -> String {
+    let mut msg = format!(
+        "git-agecrypt merge [WARNING]: Potential semantic conflict detected in '{file_path}':\n"
+    );
+    for c in conflicts {
+        msg.push_str(&format!(
+            "  Key '{}' defined multiple times with conflicting values at lines {} and {} (values redacted)\n",
+            c.key, c.prev_line, c.curr_line
+        ));
+    }
+    msg
+}
+
 fn check_semantic_conflicts_file(path: &Path, file_path: &str) {
     let lower_path = file_path.to_lowercase();
     let is_key_val = lower_path.ends_with(".env")
@@ -528,18 +600,14 @@ fn check_semantic_conflicts_file(path: &Path, file_path: &str) {
         return;
     }
 
-    if let Ok(content) = fs::read(path) {
+    if let Ok(mut content) = fs::read(path) {
         let conflicts = find_semantic_conflicts(&content, file_path);
+        content.zeroize();
         if !conflicts.is_empty() {
-            eprintln!(
-                "git-agecrypt merge [WARNING]: Potential semantic conflict detected in '{file_path}':"
+            eprint!(
+                "{}",
+                format_semantic_conflict_warning(file_path, &conflicts)
             );
-            for c in &conflicts {
-                eprintln!(
-                    "  Key '{}' defined multiple times with conflicting values:\n    line {}: {}\n    line {}: {}",
-                    c.key, c.prev_line, c.prev_val, c.curr_line, c.curr_val
-                );
-            }
         }
     }
 }
@@ -595,6 +663,39 @@ mod tests {
         assert_eq!(c2[0].key, "TOKEN");
         assert_eq!(c2[0].prev_val, "abc");
         assert_eq!(c2[0].curr_val, "def");
+    }
+
+    #[test]
+    fn test_semantic_conflict_warning_redacts_secret_values() {
+        let content = b"API_SECRET=super_secret_old_value\nAPI_SECRET=super_secret_new_value\n";
+        let conflicts = find_semantic_conflicts(content, "prod.secret.env");
+        assert_eq!(conflicts.len(), 1);
+        let warning = format_semantic_conflict_warning("prod.secret.env", &conflicts);
+        assert!(warning.contains("API_SECRET"));
+        assert!(warning.contains("lines 1 and 2"));
+        assert!(!warning.contains("super_secret_old_value"));
+        assert!(!warning.contains("super_secret_new_value"));
+    }
+
+    #[test]
+    fn test_streaming_crlf_normalization_across_chunk_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = NamedTempFile::new_in(dir.path()).unwrap();
+        // Place \r at byte 65535 and \n at byte 65536 (exact 64 KiB chunk boundary)
+        let mut payload = vec![b'A'; 64 * 1024 - 1];
+        payload.extend_from_slice(b"\r\nSECOND_LINE=1\r\nTRAILING_CR\rX");
+        file.write_all(&payload).unwrap();
+        file.flush().unwrap();
+
+        strip_cr_streaming(&mut file, Some(dir.path())).unwrap();
+        let stripped = fs::read(file.path()).unwrap();
+        let mut expected_lf = vec![b'A'; 64 * 1024 - 1];
+        expected_lf.extend_from_slice(b"\nSECOND_LINE=1\nTRAILING_CR\rX");
+        assert_eq!(stripped, expected_lf);
+
+        convert_lf_to_crlf_streaming(&mut file, Some(dir.path())).unwrap();
+        let restored = fs::read(file.path()).unwrap();
+        assert_eq!(restored, payload);
     }
 
     proptest::proptest! {

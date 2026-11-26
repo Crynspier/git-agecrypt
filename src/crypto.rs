@@ -2,7 +2,7 @@ use anyhow::{Context, Result, anyhow};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use std::fs::{self, File};
-use std::io::{self, Cursor, Read, Write};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroize;
 
@@ -464,6 +464,46 @@ pub fn spool_stream<R: Read>(
     Ok((spool, hash_hex_opt))
 }
 
+/// Best-effort persistence of an already-encrypted ciphertext tempfile into `dest`.
+/// Handles cross-device rename failures (`EXDEV`, common when `/tmp` is `tmpfs` and the
+/// repository resides on another mount) immediately via a same-directory atomic copy+rename
+/// rather than spinning in retry loops or silently dropping the cache entry.
+fn persist_cache_temp_best_effort(
+    mut current_temp: tempfile::NamedTempFile,
+    cache_dir: &Path,
+    dest: &Path,
+) {
+    let mut attempts = 0;
+    loop {
+        match current_temp.persist(dest) {
+            Ok(_) => return,
+            Err(mut e) => {
+                if dest.exists() && fs::metadata(dest).map(|m| m.len() > 0).unwrap_or(false) {
+                    return;
+                }
+                let is_cross_device = e.error.kind() == io::ErrorKind::CrossesDevices
+                    || matches!(e.error.raw_os_error(), Some(18) | Some(17));
+                if is_cross_device {
+                    if e.file.as_file_mut().seek(SeekFrom::Start(0)).is_ok()
+                        && let Ok(mut local_tmp) = tempfile::NamedTempFile::new_in(cache_dir)
+                        && io::copy(e.file.as_file_mut(), &mut local_tmp).is_ok()
+                        && local_tmp.as_file().sync_all().is_ok()
+                    {
+                        let _ = local_tmp.persist(dest);
+                    }
+                    return;
+                }
+                attempts += 1;
+                if attempts >= 5 {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15 * attempts as u64));
+                current_temp = e.file;
+            }
+        }
+    }
+}
+
 /// Encrypts a plaintext stream into output, querying and updating the cache if enabled.
 /// Employs index-aware deduplication: if the cache misses (or was pruned by LRU / cleared),
 /// checks if the existing staged blob in Git index decrypts to the exact same plaintext.
@@ -625,8 +665,8 @@ fn encrypt_plaintext_stream<R: Read, W: Write>(
         crate::git::crash_point("after_ciphertext_write");
 
         {
-            let mut cache_read = File::open(cache_temp.path())?;
-            io::copy(&mut cache_read, &mut output)?;
+            cache_temp.as_file_mut().seek(SeekFrom::Start(0))?;
+            io::copy(cache_temp.as_file_mut(), &mut output)?;
             output.flush()?;
         }
 
@@ -638,23 +678,7 @@ fn encrypt_plaintext_stream<R: Read, W: Write>(
         let dest = c_dir.join(format!("{hash_hex}.age"));
         let _ = fs::create_dir_all(c_dir);
         if !dest.exists() {
-            let mut current_temp = cache_temp;
-            let mut persist_res = current_temp.persist(&dest);
-            let mut attempts = 0;
-            while let Err(e) = persist_res {
-                if dest.exists() && fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false) {
-                    break;
-                }
-                attempts += 1;
-                if attempts >= 5 {
-                    // Auxiliary cache persist failed after retries (e.g. concurrent lock or disk quota).
-                    // Do not fail the clean filter since output ciphertext was already written to Git.
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(15 * attempts as u64));
-                current_temp = e.file;
-                persist_res = current_temp.persist(&dest);
-            }
+            persist_cache_temp_best_effort(cache_temp, c_dir, &dest);
             // Opportunistically prune (approx 1 in 32 cache writes) using runtime timestamp entropy
             // Dividing by 100 accounts for Windows FILETIME 100-nanosecond timer quantization
             let should_prune = std::time::SystemTime::now()

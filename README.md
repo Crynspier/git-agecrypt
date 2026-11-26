@@ -3,7 +3,7 @@
 [![CI](https://github.com/Crynspier/git-agecrypt/actions/workflows/ci.yml/badge.svg)](https://github.com/Crynspier/git-agecrypt/actions/workflows/ci.yml)
 [![Release](https://github.com/Crynspier/git-agecrypt/actions/workflows/release.yml/badge.svg)](https://github.com/Crynspier/git-agecrypt/actions/workflows/release.yml)
 [![Crates.io Release](https://img.shields.io/crates/v/agecrypt?color=0284c7&label=crates.io&logo=rust)](https://crates.io/crates/agecrypt)
-[![Rust MSRV](https://img.shields.io/badge/rustc-1.85%2B-F44A00.svg?logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![Rust MSRV](https://img.shields.io/badge/rustc-1.88%2B-F44A00.svg?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![Platform Support](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-blue)](#installation--verification)
 [![Provenance: Sigstore](https://img.shields.io/badge/provenance-sigstore%20verified-success?logo=sigstore&logoColor=white)](https://github.com/Crynspier/git-agecrypt/releases)
 [![Format: age v1](https://img.shields.io/badge/format-age%20v1-7c3aed.svg)](https://age-encryption.org/v1)

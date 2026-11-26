@@ -79,8 +79,8 @@ printf '%s\n' "$INPUT" | while read -r old_oid new_oid refname; do
         PATTERNS="$(git cat-file blob "${commit}:.gitattributes" | grep 'filter=agecrypt' | awk '{print $1}' || true)"
         [ -z "$PATTERNS" ] && continue
 
-        # Verify repo.pub exists when default ring is used
-        if git cat-file blob "${commit}:.gitattributes" | grep -q 'filter=agecrypt\b'; then
+        # Verify repo.pub exists when default ring is used (POSIX ERE, no GNU \b)
+        if git cat-file blob "${commit}:.gitattributes" | grep -Eq 'filter=agecrypt([[:space:]]|$)'; then
             if ! git cat-file -e "${commit}:.git-agecrypt/repo.pub" 2>/dev/null; then
                 echo "================================================================================" >&2
                 echo "  CRITICAL SECURITY ALERT: MISSING .git-agecrypt/repo.pub IN PUSHED COMMIT!" >&2
@@ -93,7 +93,12 @@ printf '%s\n' "$INPUT" | while read -r old_oid new_oid refname; do
         fi
 
         FILES="$(git diff-tree --root --no-commit-id --name-only -r --diff-filter=ACMR "$commit" 2>/dev/null || true)"
+        OLD_IFS="$IFS"
+        IFS='
+'
         for file in $FILES; do
+            IFS="$OLD_IFS"
+            [ -z "$file" ] && continue
             MATCHED=0
             for pat in $PATTERNS; do
                 clean_prefix="${pat%/**}"
@@ -119,7 +124,10 @@ printf '%s\n' "$INPUT" | while read -r old_oid new_oid refname; do
                     VIOLATIONS=$((VIOLATIONS + 1))
                 fi
             fi
+            IFS='
+'
         done
+        IFS="$OLD_IFS"
     done
 
     if [ "$VIOLATIONS" -gt 0 ]; then

@@ -81,15 +81,15 @@ Every command or internal helper that mutates repository-wide local state (`.git
 1. Plaintext is hashed using `HMAC-SHA256(key = repo.key, message = plaintext)`.
 2. The cache directory `.git/git-agecrypt/cache/<sha256(repo.pub)[0..16]>/` is queried for `<hmac_hex>.age`.
 3. **Cryptographic Poisoning Verification:** On a cache hit, `clean` decrypts the cached `.age` file with the active master key and verifies that the resulting plaintext matches the incoming `stdin` SHA-256 hash and length before emitting it.
-4. **LRU Bounds:** When the cache directory exceeds 256 files, the oldest 64 entries by modification time are evicted.
+4. **LRU Bounds:** Opportunistic pruning (approx. 1 in 32 cache writes) evicts oldest entries by modification time whenever the cache directory exceeds `500` entries or `100 MiB`.
 
 ---
 
 ## 4. Bounded Streaming & O(1) Memory Spool (`SpoolBuffer`)
 
 To support both tiny `.env` files and multi-gigabyte database dumps without exhausting RAM:
-- Payloads `<= 8 MiB` (`IN_MEMORY_SPOOL_LIMIT`) are buffered in a `Zeroizing<Vec<u8>>` in RAM and scrubbed on drop.
-- Payloads `> 8 MiB` automatically spill over to an anonymous, automatically unlinked `tempfile::tempfile()` on disk.
+- Payloads `<= 1 MiB` (`IN_MEMORY_SPOOL_LIMIT`) are buffered in RAM (`SpoolBuffer::Memory(Vec<u8>)`) and zeroized on drop.
+- Payloads `> 1 MiB` automatically spill over to a `0o600`-restricted `tempfile::NamedTempFile` on disk, keeping memory usage bounded.
 
 ---
 

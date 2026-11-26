@@ -783,14 +783,14 @@ pub fn inspect_repository(
                 .output()
             && ls_out.status.success()
         {
-            for slice in ls_out.stdout.split(|&b| b == 0) {
-                if slice.is_empty() {
-                    continue;
-                }
-                let rel_path = String::from_utf8_lossy(slice).to_string();
-                if !repo.is_file_tracked_for_ring(&rel_path, ring_opt) {
-                    continue;
-                }
+            let all_paths: Vec<String> = ls_out
+                .stdout
+                .split(|&b| b == 0)
+                .filter(|s| !s.is_empty())
+                .map(|s| String::from_utf8_lossy(s).to_string())
+                .collect();
+            let ring_tracked_paths = repo.filter_tracked_paths_for_ring(&all_paths, ring_opt);
+            for rel_path in ring_tracked_paths {
                 let full_path = repo.root.join(&rel_path);
                 let worktree_state = if !full_path.exists() {
                     "missing".to_string()
@@ -1384,7 +1384,7 @@ pub fn parse_gitattributes_rules(content: &str) -> Result<Vec<(String, String)>>
     Ok(rules)
 }
 
-fn match_path_to_ring(file_path: &str, rules: &[(String, String)]) -> Option<String> {
+pub(crate) fn match_path_to_ring(file_path: &str, rules: &[(String, String)]) -> Option<String> {
     let normalized = file_path.replace('\\', "/");
     let mut matched_ring: Option<String> = None;
     for (pat, ring) in rules {
@@ -1684,7 +1684,7 @@ impl GitRepo {
         }
     }
 
-    fn load_commit_rules(
+    pub(crate) fn load_commit_rules(
         &self,
         commit: &str,
         ref_label: &str,

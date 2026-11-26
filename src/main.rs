@@ -750,7 +750,8 @@ fn cmd_rekey(force: bool, ring_opt: Option<&str>) -> Result<()> {
     }
     let local_key_file = repo.local_master_key_file_for_ring(ring_opt);
     if local_key_file.exists() {
-        fs::copy(&local_key_file, backup_dir.join("repo.key"))?;
+        let existing_key = Zeroizing::new(fs::read_to_string(&local_key_file)?);
+        git::write_restricted_secret_file(&backup_dir.join("repo.key"), existing_key.as_bytes())?;
     }
 
     // 3. Generate brand new master identity
@@ -780,7 +781,7 @@ fn cmd_rekey(force: bool, ring_opt: Option<&str>) -> Result<()> {
             recipient.as_ref(),
             pub_str,
         )?;
-        fs::write(&staging_key_path, new_wrapped.as_bytes())?;
+        git::write_atomic_metadata_file(&staging_key_path, new_wrapped.as_bytes())?;
 
         // Cryptographically verify recipient envelope syntax and age header before activating
         if let Err(e) = format::validate_wrapped_key_envelope(&new_wrapped) {
@@ -825,17 +826,17 @@ fn cmd_rekey(force: bool, ring_opt: Option<&str>) -> Result<()> {
         .output()
         .context("Failed to list tracked files")?;
 
-    let mut secret_files = Vec::new();
-    for slice in ls_out.stdout.split(|&b: &u8| b == 0) {
-        if !slice.is_empty() {
-            let rel_str = String::from_utf8_lossy(slice).to_string();
-            if repo.is_file_tracked_for_ring(&rel_str, ring_opt)
-                && repo.root.join(&rel_str).is_file()
-            {
-                secret_files.push(rel_str);
-            }
-        }
-    }
+    let all_tracked: Vec<String> = ls_out
+        .stdout
+        .split(|&b: &u8| b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).to_string())
+        .collect();
+    let secret_files: Vec<String> = repo
+        .filter_tracked_paths_for_ring(&all_tracked, ring_opt)
+        .into_iter()
+        .filter(|rel_str| repo.root.join(rel_str).is_file())
+        .collect();
 
     if !secret_files.is_empty() {
         eprintln!("Re-encrypting working tree secrets with the new master key...");
@@ -1015,14 +1016,13 @@ fn cmd_rewrap(paths: &[PathBuf], all: bool, identity_opt: Option<&str>, force: b
             .output()
             .context("Failed to list repository files")?;
 
-        for slice in ls_out.stdout.split(|&b: &u8| b == 0) {
-            if !slice.is_empty() {
-                let rel_str = String::from_utf8_lossy(slice).to_string();
-                if repo.is_file_tracked(&rel_str) {
-                    target_rel_paths.push(rel_str);
-                }
-            }
-        }
+        let all_files: Vec<String> = ls_out
+            .stdout
+            .split(|&b: &u8| b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).to_string())
+            .collect();
+        target_rel_paths = repo.filter_tracked_paths(&all_files);
     } else {
         let cwd = std::env::current_dir().unwrap_or_else(|_| repo.root.clone());
         let canon_root = fs::canonicalize(&repo.root).unwrap_or_else(|_| repo.root.clone());
@@ -2053,16 +2053,19 @@ fn find_default_ssh_public_key() -> Option<String> {
 
 #[cfg(target_os = "linux")]
 fn pass_via_memfd(
-    env_vars: &std::collections::HashMap<String, String>,
+    env_vars: &std::collections::HashMap<String, Zeroizing<String>>,
     command: &[String],
 ) -> Result<()> {
     use std::ffi::CString;
     use std::os::unix::io::{AsRawFd, FromRawFd};
     use std::os::unix::process::CommandExt;
 
-    let mut content = String::new();
+    let mut content = Zeroizing::new(String::new());
     for (k, v) in env_vars {
-        content.push_str(&format!("{k}={v}\n"));
+        content.push_str(k);
+        content.push('=');
+        content.push_str(v.as_str());
+        content.push('\n');
     }
 
     let name = CString::new("git_agecrypt_env")?;
@@ -2077,6 +2080,7 @@ fn pass_via_memfd(
 
     let mut file = unsafe { File::from_raw_fd(fd) };
     file.write_all(content.as_bytes())?;
+    drop(content);
     file.flush()?;
     use std::io::Seek;
     file.seek(io::SeekFrom::Start(0))?;
@@ -2122,7 +2126,7 @@ fn pass_via_memfd(
 
 #[cfg(not(target_os = "linux"))]
 fn pass_via_memfd(
-    _env_vars: &std::collections::HashMap<String, String>,
+    _env_vars: &std::collections::HashMap<String, Zeroizing<String>>,
     _command: &[String],
     allow_env_fallback: bool,
 ) -> Result<()> {
@@ -2186,26 +2190,25 @@ fn cmd_run(
             .output()
             && out.status.success()
         {
-            for slice in out.stdout.split(|&b: &u8| b == 0) {
-                if slice.is_empty() {
-                    continue;
-                }
-                let rel_cow = String::from_utf8_lossy(slice);
-                let rel = rel_cow.trim();
-                if rel.is_empty() {
-                    continue;
-                }
-                let lower = rel.to_lowercase();
-                if (lower.ends_with(".env")
-                    || lower.contains(".env.")
-                    || lower.ends_with(".secret.env"))
-                    && repo.is_file_tracked_for_ring(rel, ring_opt)
-                {
-                    let candidate = repo.root.join(rel);
-                    if candidate.exists() && candidate.is_file() && !env_files.contains(&candidate)
-                    {
-                        env_files.push(candidate);
+            let env_candidates: Vec<String> = out
+                .stdout
+                .split(|&b: &u8| b == 0)
+                .filter(|s| !s.is_empty())
+                .map(|s| String::from_utf8_lossy(s).trim().to_string())
+                .filter(|rel| {
+                    if rel.is_empty() {
+                        return false;
                     }
+                    let lower = rel.to_lowercase();
+                    lower.ends_with(".env")
+                        || lower.contains(".env.")
+                        || lower.ends_with(".secret.env")
+                })
+                .collect();
+            for rel in repo.filter_tracked_paths_for_ring(&env_candidates, ring_opt) {
+                let candidate = repo.root.join(&rel);
+                if candidate.exists() && candidate.is_file() && !env_files.contains(&candidate) {
+                    env_files.push(candidate);
                 }
             }
         }
@@ -2238,8 +2241,9 @@ fn cmd_run(
         env_files
     };
 
-    let mut master_key_opt: Option<String> = None;
-    let mut env_vars = std::collections::HashMap::new();
+    let mut master_key_opt: Option<Zeroizing<String>> = None;
+    let mut env_vars: std::collections::HashMap<String, Zeroizing<String>> =
+        std::collections::HashMap::new();
 
     for path in files_to_read {
         // M13: hard cap on env file size; a secret env file is a few KiB at most,
@@ -2263,9 +2267,9 @@ fn cmd_run(
         let plaintext = if crypto::is_age_ciphertext(&bytes[..prefix_len]) {
             if master_key_opt.is_none() {
                 if let Ok(Some(key)) = repo.read_local_master_key_for_ring(ring_opt) {
-                    master_key_opt = Some(key);
+                    master_key_opt = Some(Zeroizing::new(key));
                 } else if let Ok(Some(key)) = repo.try_auto_refresh_master_key_for_ring(ring_opt) {
-                    master_key_opt = Some(key);
+                    master_key_opt = Some(Zeroizing::new(key));
                 } else {
                     let keys_dir = repo.keys_dir_for_ring(ring_opt);
                     if keys_dir.exists() {
@@ -2288,7 +2292,7 @@ fn cmd_run(
                                     && let Ok(key) =
                                         crypto::unwrap_master_key(&content, &identities)
                                 {
-                                    master_key_opt = Some(key);
+                                    master_key_opt = Some(Zeroizing::new(key));
                                     break;
                                 }
                             }
@@ -2306,7 +2310,7 @@ fn cmd_run(
             }
 
             let master_key = master_key_opt.as_ref().unwrap();
-            let id = age::x25519::Identity::from_str(master_key)
+            let id = age::x25519::Identity::from_str(master_key.as_str())
                 .map_err(|e| anyhow!("Invalid master key identity: {e}"))?;
             let decryptor = age::Decryptor::new(&bytes[..]).map_err(|e| {
                 anyhow!(
@@ -2371,10 +2375,13 @@ fn cmd_run(
                     );
                     continue;
                 }
-                env_vars.insert(k, v);
+                env_vars.insert(k, Zeroizing::new(v));
             }
         }
     }
+
+    // Scrub master key from parent memory before spawning the child process.
+    drop(master_key_opt);
 
     if fd_flag {
         #[cfg(target_os = "linux")]
@@ -2389,9 +2396,11 @@ fn cmd_run(
 
     let mut child = process::Command::new(&command[0]);
     child.args(&command[1..]);
-    for (k, v) in env_vars {
-        child.env(k, v);
+    for (k, v) in &env_vars {
+        child.env(k, v.as_str());
     }
+    // Scrub secret env values from parent heap before waiting/exiting.
+    drop(env_vars);
 
     let status = child
         .status()

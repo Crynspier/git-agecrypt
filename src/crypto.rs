@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use anyhow::{Context, Result, anyhow};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;

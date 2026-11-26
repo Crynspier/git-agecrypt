@@ -1,0 +1,11 @@
+# Pure move-only structural refactors (no behavioral changes).
+# Configure locally with: git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# refactor(format): split format.rs into submodules with forbid(unsafe_code)
+eec5b0dcfb186646fe9136a8b3b9b9f88e5fde68
+
+# refactor(commands): split main.rs into command modules with unsafe isolation
+d0e45f2b7a90442877826aa9f8f2a2f661319803
+
+# refactor(git): split git.rs into submodules with unsafe isolation
+fd8f1f1b79d86a892d4bb57279af8a3eed7a23f5

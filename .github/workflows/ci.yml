@@ -110,7 +110,7 @@ jobs:
             platform_name: macOS Intel
             target: x86_64-apple-darwin
             binary_name: git-agecrypt
-          - os: macos-14
+          - os: macos-15
             platform_name: macOS Apple Silicon
             target: aarch64-apple-darwin
             binary_name: git-agecrypt

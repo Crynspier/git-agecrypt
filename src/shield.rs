@@ -159,8 +159,5 @@ pub fn check_ai_shields(repo_root: &Path, patterns: &[String]) -> Result<bool> {
             }
         }
     }
-    if !any_checked && !patterns.is_empty() {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(any_checked || patterns.is_empty())
 }

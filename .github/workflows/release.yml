@@ -100,7 +100,7 @@ jobs:
             target: x86_64-apple-darwin
             asset_name: git-agecrypt-macos-x86_64.tar.gz
             binary_name: git-agecrypt
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             asset_name: git-agecrypt-macos-aarch64.tar.gz
             binary_name: git-agecrypt
@@ -194,7 +194,7 @@ jobs:
           - os: macos-15-intel
             asset_name: git-agecrypt-macos-x86_64.tar.gz
             binary_name: git-agecrypt
-          - os: macos-14
+          - os: macos-15
             asset_name: git-agecrypt-macos-aarch64.tar.gz
             binary_name: git-agecrypt
           - os: windows-latest
@@ -276,7 +276,7 @@ jobs:
   deploy-crates-io:
     name: Deploy to Crates.io
     needs: verify-release
-    if: ${{ !contains(env.RELEASE_TAG, '-') }}
+    if: ${{ !contains((github.event_name == 'push' && github.ref_name || github.event.inputs.tag), '-') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

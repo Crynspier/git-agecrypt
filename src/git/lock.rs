@@ -234,6 +234,25 @@ impl GitRepo {
         Ok(guard)
     }
 
+    /// Reads and validates the local master key only if it parses as a valid X25519
+    /// identity matching the ring's committed `repo.pub`. Avoids returning an empty or
+    /// partially-written key during concurrent refreshes and eliminates double-read TOCTOU.
+    fn read_fresh_master_key_for_ring(&self, ring: Option<&str>) -> Option<String> {
+        let pub_file = self.public_key_file_for_ring(ring);
+        let expected_pub = fs::read_to_string(&pub_file).ok()?;
+        let expected_pub = expected_pub.trim();
+        if expected_pub.is_empty() {
+            return None;
+        }
+        let key_str = self.read_local_master_key_for_ring(ring).ok()??;
+        let id = age::x25519::Identity::from_str(&key_str).ok()?;
+        if format!("{}", id.to_public()) == expected_pub {
+            Some(key_str)
+        } else {
+            None
+        }
+    }
+
     /// Attempts to automatically synchronize and unwrap a rotated master key for a specific ring.
     pub fn try_auto_refresh_master_key_for_ring(
         &self,
@@ -245,11 +264,8 @@ impl GitRepo {
         }
 
         // Fast-path: check if another worker already refreshed the key
-        if !self
-            .is_local_master_key_stale_for_ring(ring)
-            .unwrap_or(true)
-        {
-            return self.read_local_master_key_for_ring(ring);
+        if let Some(fresh) = self.read_fresh_master_key_for_ring(ring) {
+            return Ok(Some(fresh));
         }
 
         let state_dir = self.ensure_local_state_dir_for_ring(ring)?;
@@ -259,11 +275,8 @@ impl GitRepo {
 
         // Acquire advisory lock with wait-and-adopt protocol for parallel smudge workers
         while start.elapsed() < std::time::Duration::from_secs(5) {
-            if !self
-                .is_local_master_key_stale_for_ring(ring)
-                .unwrap_or(true)
-            {
-                return self.read_local_master_key_for_ring(ring);
+            if let Some(fresh) = self.read_fresh_master_key_for_ring(ring) {
+                return Ok(Some(fresh));
             }
 
             match fs::OpenOptions::new()
@@ -350,12 +363,9 @@ impl GitRepo {
             return self.read_local_master_key_for_ring(ring);
         }
 
-        // Check again after acquiring or timing out
-        if !self
-            .is_local_master_key_stale_for_ring(ring)
-            .unwrap_or(true)
-        {
-            return self.read_local_master_key_for_ring(ring);
+        // Check again after acquiring the advisory lock
+        if let Some(fresh) = self.read_fresh_master_key_for_ring(ring) {
+            return Ok(Some(fresh));
         }
 
         // Only use non-interactive loader so we never touch stdin or prompt in background filter!

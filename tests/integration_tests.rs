@@ -2513,13 +2513,15 @@ fn test_concurrent_refresh_lock_adoption() {
     fs::write(&refresh_lock, "locked by worker 1").unwrap();
     assert!(refresh_lock.exists());
 
-    // Worker 1 finishes after 200ms, updates repo.key and releases refresh.lock
+    // Worker 1 finishes after 200ms, atomically updates repo.key and releases refresh.lock
     let r_lock_clone = refresh_lock.clone();
     let k_file_clone = key_file.clone();
     let rot_clone = rotated_key.clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let _ = fs::write(&k_file_clone, &rot_clone);
+        let tmp_key = k_file_clone.with_extension("key.tmp.worker1");
+        let _ = fs::write(&tmp_key, &rot_clone);
+        let _ = fs::rename(&tmp_key, &k_file_clone);
         let _ = fs::remove_file(&r_lock_clone);
     });
 

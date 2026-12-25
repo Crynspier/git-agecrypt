@@ -33,13 +33,13 @@ Committed cryptographic metadata resides at the root of the Git working tree und
 ```text
 .git-agecrypt/
 ├── format                        # OPTIONAL explicit format version marker ("1\n")
-├── repo.pub                      # Default ring public X25519 master key ("age1...\n")
+├── repo.pub                      # Default ring public age master key ("age1...\n")
 ├── keys/
 │   └── <recipient_name>.age      # Default ring wrapped master key envelopes
 └── rings/                        # OPTIONAL multi-ring isolation directory
     └── <ring_name>/
         ├── format                # OPTIONAL ring format version marker ("1\n")
-        ├── repo.pub              # Ring-specific public X25519 master key
+        ├── repo.pub              # Ring-specific public age master key
         └── keys/
             └── <recipient_name>.age
 ```
@@ -54,15 +54,15 @@ Committed cryptographic metadata resides at the root of the Git working tree und
 - Encoding: UTF-8 text with LF (`\n`) or CRLF (`\r\n`) line endings.
 - Grammar:
   1. Zero or more optional comment lines starting with `#` (including `# format-version: 1`).
-  2. Exactly one Bech32-encoded `age` X25519 public key line matching `age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}` (as defined by the [age specification v1](https://age-encryption.org/v1)).
+  2. Exactly one native age recipient, either hybrid ML-KEM-768 + X25519 (`age1pq1...`) or classic X25519 (`age1...`).
 - Validation requirements:
-  - A file with zero recipient lines, more than one recipient line, or a non-X25519 recipient (such as an `ssh-ed25519` key placed directly in `repo.pub`) MUST be rejected.
+  - A file with zero recipient lines, more than one recipient line, or a non-native recipient (such as an `ssh-ed25519` key placed directly in `repo.pub`) MUST be rejected.
 
 ---
 
 ## 4. Wrapped Master Key Envelopes (`.git-agecrypt/keys/<name>.age`)
 
-Each enrolled collaborator or CI identity receives an individual wrapped copy of the ring's symmetric/master identity (`AGE-SECRET-KEY-1...`) under `.git-agecrypt/keys/<name>.age` (or `.git-agecrypt/rings/<ring>/keys/<name>.age`).
+Each enrolled collaborator or CI identity receives an individual wrapped copy of the ring's symmetric/master identity (`AGE-SECRET-KEY-PQ-1...` or legacy `AGE-SECRET-KEY-1...`) under `.git-agecrypt/keys/<name>.age` (or `.git-agecrypt/rings/<ring>/keys/<name>.age`).
 
 ### 4.1 Recipient Filename Grammar
 - `<name>` MUST be a plain filename without path separators (`/`, `\`), parent traversal segments (`.` or `..`), or ASCII control characters (`0x00..=0x1F`, `0x7F`).
@@ -77,7 +77,7 @@ A valid `.age` recipient envelope is an UTF-8 text file consisting of:
    - Any unknown `# <field>: <value>` header directive MUST be flagged as unsupported by strict validators.
 2. **ASCII-Armored `age` v1 Ciphertext Block:**
    - Begins with `-----BEGIN AGE ENCRYPTED FILE-----` and ends with `-----END AGE ENCRYPTED FILE-----` (PEM-style base64 armor per the `age` v1 specification).
-   - The decrypted payload of this `age` ciphertext MUST be the trimmed ASCII Bech32 string of the ring's master secret key (`AGE-SECRET-KEY-1...`).
+   - The decrypted payload of this `age` ciphertext MUST be the trimmed ASCII Bech32 string of the ring's master secret key (`AGE-SECRET-KEY-PQ-1...` or legacy `AGE-SECRET-KEY-1...`).
 
 ```text
 # public-key: age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
@@ -151,7 +151,7 @@ All local machine state resides inside the repository's shared Git common direct
 
 ## 8. `repo.key` and `repo.key.locking` Lifecycle
 
-1. **Format:** `repo.key` contains the single-line Bech32 age secret key `AGE-SECRET-KEY-1...` corresponding to the ring's `repo.pub`.
+1. **Format:** `repo.key` contains the single-line Bech32 age secret key `AGE-SECRET-KEY-PQ-1...` or legacy `AGE-SECRET-KEY-1...` corresponding to the ring's `repo.pub`.
 2. **Permissions & Atomic Write (`save_local_master_key_for_ring`):**
    - Created in `<state_dir>/repo.key.tmp.<pid>.<nonce>` using `openat(..., O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)` on Unix or `FILE_FLAG_OPEN_REPARSE_POINT` + `icacls /inheritance:r /grant:r <USER>:(R,W)` on Windows *before* any key bytes are written.
    - Flushed and `sync_all()`'d to disk.
@@ -210,7 +210,7 @@ Because `age` encryption is randomized (generating a fresh ephemeral X25519 key 
 
 Every secret blob stored in the Git index or object database on a path governed by `filter=agecrypt` (or `filter=agecrypt-<ring>`) MUST be a binary (non-armored) **age v1** file:
 - First 22 bytes MUST equal `age-encryption.org/v1\n`.
-- Followed by one or more recipient stanzas (`-> X25519 <ephemeral_share>`), header MAC (`--- <header_mac>\n`), and STREAM-encrypted ChaCha20-Poly1305 payload chunks.
+- Followed by one or more recipient stanzas (`-> mlkem768x25519 ...` or legacy `-> X25519 ...`), header MAC (`--- <header_mac>\n`), and STREAM-encrypted ChaCha20-Poly1305 payload chunks.
 - Exceptions:
   - Git symbolic links (`mode 120000`) store the link target path in plaintext and are passed through unmodified.
   - Git submodule gitlinks (`mode 160000`) store commit OIDs and are not filtered.
@@ -222,4 +222,4 @@ Every secret blob stored in the Git index or object database on a path governed 
 
 1. **Backward Compatibility within Format Version 1:** All Format Version 1 compatible releases of `git-agecrypt` MUST read and write Format Version 1 repositories without manual migration.
 2. **Explicit Versioned Upgrades:** Any future format revision (`FORMAT_VERSION >= 2`) MUST require an explicit `git-agecrypt migrate-format` command and MUST write `.git-agecrypt/format` with the new integer version.
-3. **Standard `age` Escape Hatch:** Because committed secret blobs are standard binary `age` v1 files and `.git-agecrypt/keys/*.age` envelopes are standard ASCII-armored `age` v1 files wrapping a standard `AGE-SECRET-KEY-1...` identity, any Format Version 1 repository can be recovered using only the upstream `age` CLI without `git-agecrypt` installed (or exported via `git-agecrypt export-age`).
+3. **Standard `age` Escape Hatch:** Because committed secret blobs are standard binary `age` v1 files and `.git-agecrypt/keys/*.age` envelopes are standard ASCII-armored `age` v1 files wrapping a standard `AGE-SECRET-KEY-PQ-1...` or legacy `AGE-SECRET-KEY-1...` identity, any Format Version 1 repository can be recovered using only the upstream `age` CLI without `git-agecrypt` installed (or exported via `git-agecrypt export-age`).

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use git_agecrypt::crypto::MasterIdentity;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -378,7 +379,7 @@ pub(crate) fn cmd_rewrap(
     let master_key_str = repo.read_local_master_key()?.ok_or_else(|| {
         anyhow!("Repository is locked. Run 'git-agecrypt unlock' before rewrapping.")
     })?;
-    let active_id = age::x25519::Identity::from_str(&master_key_str).map_err(|e| anyhow!("{e}"))?;
+    let active_id = MasterIdentity::from_str(&master_key_str).map_err(|e| anyhow!("{e}"))?;
 
     if paths.is_empty() && !all {
         return Err(anyhow!(
@@ -436,7 +437,7 @@ pub(crate) fn cmd_rewrap(
         if p.exists() {
             let ids = crypto::load_identities_from_file(p)?;
             identities.extend(ids);
-        } else if let Ok(id) = age::x25519::Identity::from_str(id_str) {
+        } else if let Ok(id) = MasterIdentity::from_str(id_str) {
             identities.push(Box::new(id));
         }
     }
@@ -461,7 +462,7 @@ pub(crate) fn cmd_rewrap(
             if p.extension().and_then(|s| s.to_str()) == Some("age")
                 && let Ok(content) = fs::read_to_string(&p)
                 && let Ok(hist_master) = crypto::unwrap_master_key(&content, &identities)
-                && let Ok(hist_id) = age::x25519::Identity::from_str(&hist_master)
+                && let Ok(hist_id) = MasterIdentity::from_str(&hist_master)
             {
                 identities.push(Box::new(hist_id));
             }
@@ -503,7 +504,7 @@ pub(crate) fn cmd_rewrap(
                 {
                     let content = String::from_utf8_lossy(&cat_out.stdout);
                     if let Ok(hist_master) = crypto::unwrap_master_key(&content, &identities)
-                        && let Ok(hist_id) = age::x25519::Identity::from_str(&hist_master)
+                        && let Ok(hist_id) = MasterIdentity::from_str(&hist_master)
                     {
                         identities.push(Box::new(hist_id));
                     }

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use crate::crypto::MasterIdentity;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -347,8 +348,8 @@ impl GitRepo {
         let current_master_key = self.read_local_master_key_for_ring(ring).ok().flatten();
         let master_matches_new = match (&new_recipient_expected, &current_master_key) {
             (Some(expected), Some(mk)) => {
-                if let Ok(id) = age::x25519::Identity::from_str(mk) {
-                    format!("{}", id.to_public()) == *expected
+                if let Ok(id) = MasterIdentity::from_str(mk) {
+                    id.to_public() == *expected
                 } else {
                     false
                 }
@@ -511,11 +512,11 @@ impl GitRepo {
                     .read_local_master_key_for_ring(ring)
                     .context("Failed to read restored master key for consistency check")?
                     .ok_or_else(|| anyhow!("Restored master key is missing"))?;
-                let id = age::x25519::Identity::from_str(&restored_master)
+                let id = MasterIdentity::from_str(&restored_master)
                     .map_err(|e| anyhow!("Restored master key is invalid: {e}"))?;
                 let restored_pub =
                     fs::read_to_string(&pub_file).context("Failed to read restored public key")?;
-                if format!("{}", id.to_public()) != restored_pub.trim() {
+                if id.to_public() != restored_pub.trim() {
                     return Err(anyhow!(
                         "Rekey recovery consistency check failed: restored master key does not match restored repo.pub"
                     ));

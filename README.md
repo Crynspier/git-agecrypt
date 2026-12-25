@@ -11,7 +11,7 @@
 
 **Transparent, GPG-free Git file encryption powered by [`age`](https://age-encryption.org/) and existing SSH keys.**
 
-`git-agecrypt` encrypts sensitive files (`*.secret.env`, `secrets/**`, certificates, configuration files) transparently inside Git repositories using Git's native `clean`, `smudge`, `textconv`, and 3-way `merge` drivers. Files stay decrypted in your local working tree while unlocked, and are guaranteed to be stored as binary **age v1** (`X25519` + `ChaCha20-Poly1305`) ciphertext in the Git index, commit history, and remote servers.
+`git-agecrypt` encrypts sensitive files (`*.secret.env`, `secrets/**`, certificates, configuration files) transparently inside Git repositories using Git's native `clean`, `smudge`, `textconv`, and 3-way `merge` drivers. Files stay decrypted in your local working tree while unlocked, and are guaranteed to be stored as binary **age v1** (hybrid ML-KEM-768 + X25519, ChaCha20-Poly1305) ciphertext in the Git index, commit history, and remote servers.
 
 ![git-agecrypt Architecture and Trust Boundary Diagram](docs/architecture.svg)
 
@@ -21,7 +21,7 @@
 
 | Capability | `git-agecrypt` | `git-crypt` | `sops` |
 | :--- | :--- | :--- | :--- |
-| **Cryptographic Backend** | Modern `age` v1 (`X25519` + `ChaCha20-Poly1305`) | Legacy GPG keyring (`gpg`) or symmetric key | `age`, PGP, Cloud KMS |
+| **Cryptographic Backend** | Modern `age` v1 (hybrid ML-KEM-768 + X25519, ChaCha20-Poly1305) | Legacy GPG keyring (`gpg`) or symmetric key | `age`, PGP, Cloud KMS |
 | **Uses Existing SSH Keys (`id_ed25519` / `id_rsa`)** | Yes (native `age-ssh`) | No | Via `ssh-to-age` conversion |
 | **Transparent Git Working Tree (`clean`/`smudge`)** | Yes (any text or binary file) | Yes | No (manual edit/decrypt wrapper) |
 | **Key Revocation & Rotation (`rekey` + `rewrap`)** | Built-in (`git-agecrypt rekey` & `rewrap`) | Not built-in | Manual `sops updatekeys` |
@@ -32,14 +32,23 @@
 
 ---
 
+## Post-quantum keys
+
+New rings and `rekey` use hybrid ML-KEM-768 + X25519. Existing classic rings remain readable and writable. Upgrade all clients before rotating a ring. Rotation covers the current files only. Earlier commits retain their original protection.
+
+Each recipient can recover the same ring key independently. For post-quantum protection, enroll **only hybrid recipients**. SSH keys (including `--github`) and classic age identities still work, but each adds a classical recovery path. Check `git-agecrypt inspect` for `mlkem768x25519` recipients. Remove any classic envelopes, then rekey. This fork requires explicit enrollment, even when a default SSH key exists.
+
 ## 60-Second Quickstart
+
+With age 1.4 or newer, generate your private identity outside the repository and keep a secure backup. Enroll at least one recipient before locking.
 
 ```bash
 # 1. Initialize git-agecrypt in your Git repository (creates .gitattributes, repo.pub, and hooks)
 git-agecrypt init
 
-# 2. Enroll a teammate or CI runner using an age or SSH public key (or --github <username>)
-git-agecrypt add-recipient -i ~/.ssh/id_ed25519.pub -n alice
+# 2. Generate once, then enroll the public recipient
+age-keygen -o ~/.agecrypt-identity
+git-agecrypt add-recipient -i "$(age-keygen -y ~/.agecrypt-identity)" -n alice
 
 # 3. Create a secret file matching .gitattributes and commit normally
 mkdir -p secrets
@@ -53,7 +62,7 @@ git show HEAD:secrets/app.secret.env | head -c 21
 
 # 5. Lock the working tree when done (or unlock on a fresh clone with `git-agecrypt unlock`)
 git-agecrypt lock
-git-agecrypt unlock ~/.ssh/id_ed25519
+git-agecrypt unlock ~/.agecrypt-identity
 ```
 
 > [!TIP]

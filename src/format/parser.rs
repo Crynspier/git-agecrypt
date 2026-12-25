@@ -82,17 +82,23 @@ pub fn parse_and_validate_repo_pub(content: &str) -> Result<(String, Option<u32>
 
         if recipient_line.is_some() {
             return Err(anyhow!(
-                "Malformed repo.pub: multiple recipient lines found (expected a single age1... X25519 recipient)"
+                "Malformed repo.pub: multiple recipient lines found (expected a single native age recipient)"
             ));
         }
         if !line.starts_with("age1") {
             return Err(anyhow!(
-                "Malformed repo.pub: expected an 'age1...' X25519 recipient key, found '{}'",
+                "Malformed repo.pub: expected an age recipient key, found '{}'",
                 line
             ));
         }
-        age::x25519::Recipient::from_str(line)
-            .map_err(|e| anyhow!("Invalid age X25519 recipient in repo.pub: {e}"))?;
+        if line.starts_with("age1pq1") {
+            age::pq::Recipient::from_str(line)
+                .map_err(|e| anyhow!("Invalid hybrid age recipient in repo.pub: {e}"))?;
+        } else {
+            #[allow(deprecated)] // Existing X25519 rings remain writable until rekey.
+            age::x25519::Recipient::from_str(line)
+                .map_err(|e| anyhow!("Invalid age X25519 recipient in repo.pub: {e}"))?;
+        }
         recipient_line = Some(line.to_string());
     }
 

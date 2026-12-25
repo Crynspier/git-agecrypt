@@ -83,7 +83,6 @@ sequenceDiagram
     CLI->>State: Acquire recovery.lock + recover pending tx
     CLI->>Meta: Write repo.pub (age1...)
     CLI->>State: Write repo.key.tmp (0600/ACL) -> fsync -> atomic rename to repo.key
-    CLI->>Meta: Wrap repo.key to keys/initial_user.age (if ~/.ssh/id_*.pub found)
     CLI->>Git: Configure filter/diff/merge.agecrypt & install hooks
 
     User->>CLI: git-agecrypt unlock [KEY_FILE]
@@ -157,7 +156,7 @@ Every `unsafe` block in the workspace is compiler-isolated to **3 small OS FFI f
 
 | Crate | Version | Security & Architectural Role |
 | :--- | :--- | :--- |
-| `age` | `0.13.0` (`armor`, `ssh`, `cli-common`, `plugin`) | Core cryptographic implementation of the age v1 specification (`X25519`, `ssh-ed25519`, `ssh-rsa`, `ChaCha20-Poly1305` STREAM, ASCII armor). |
+| `age` | `0.13.0` (`armor`, `ssh`, `cli-common`, `plugin`) | Core cryptographic implementation of the age v1 specification (hybrid ML-KEM-768 + X25519, classic `X25519`, `ssh-ed25519`, `ssh-rsa`, `ChaCha20-Poly1305` STREAM, ASCII armor). |
 | `zeroize` | `1.9` | Deterministic memory scrubbing (`Zeroizing<T>`) for unwrapped master keys and decrypted secret buffers on drop. |
 | `sha2` | `0.11` | RustCrypto SHA-256 for cache namespace derivation (`SHA256(repo.pub)`) and streaming plaintext hashing. |
 | `hmac` | `0.13` | RustCrypto HMAC-SHA256 keyed by `repo.key` for convergence cache filenames (prevents offline plaintext dictionary attacks against `.git/git-agecrypt/cache/`). |

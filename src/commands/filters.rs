@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use git_agecrypt::crypto::MasterIdentity;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
@@ -48,8 +49,8 @@ pub(crate) fn cmd_clean(file_path: Option<&str>, ring_opt: Option<&str>) -> Resu
     let recipient = crypto::parse_recipient(&pub_key_str)?;
 
     let master_key_opt = repo.read_local_master_key_for_ring(ring_opt)?;
-    let identity_opt: Option<age::x25519::Identity> = if let Some(ref key_str) = master_key_opt {
-        age::x25519::Identity::from_str(key_str).ok()
+    let identity_opt: Option<MasterIdentity> = if let Some(ref key_str) = master_key_opt {
+        MasterIdentity::from_str(key_str).ok()
     } else {
         None
     };
@@ -113,8 +114,8 @@ pub(crate) fn cmd_smudge(file_path: Option<&str>, ring_opt: Option<&str>) -> Res
         repo.read_local_master_key_for_ring(ring_opt)?
     };
 
-    let identity_opt: Option<age::x25519::Identity> = if let Some(ref key_str) = master_key_opt {
-        age::x25519::Identity::from_str(key_str).ok()
+    let identity_opt: Option<MasterIdentity> = if let Some(ref key_str) = master_key_opt {
+        MasterIdentity::from_str(key_str).ok()
     } else {
         None
     };
@@ -193,7 +194,7 @@ pub(crate) fn cmd_textconv(file: &Path, ring_opt: Option<&str>) -> Result<()> {
 
     // Ciphertext
     if let Some(key_str) = key_opt
-        && let Ok(identity) = age::x25519::Identity::from_str(&key_str)
+        && let Ok(identity) = MasterIdentity::from_str(&key_str)
     {
         let file_again = File::open(&target_file)?;
         let mut stream_reader = BufReader::new(file_again);
@@ -242,7 +243,7 @@ pub(crate) fn cmd_merge(
         })?
     };
 
-    let identity = age::x25519::Identity::from_str(&key_str).map_err(|e| anyhow!("{e}"))?;
+    let identity = MasterIdentity::from_str(&key_str).map_err(|e| anyhow!("{e}"))?;
     let pub_file = repo.public_key_file_for_ring(ring_opt);
     let pub_key_str = fs::read_to_string(pub_file)?;
     let recipient = crypto::parse_recipient(&pub_key_str)?;

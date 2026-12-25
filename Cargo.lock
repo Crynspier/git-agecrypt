@@ -112,6 +112,7 @@ name = "agecrypt"
 version = "0.6.6"
 dependencies = [
  "age",
+ "age-core",
  "anyhow",
  "assert_cmd",
  "clap",

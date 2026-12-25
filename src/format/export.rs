@@ -1,3 +1,4 @@
+use crate::crypto::MasterIdentity;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
@@ -23,7 +24,7 @@ pub fn standalone_recover_secret_bytes(
         wrapped_master_key_armor,
         &identities,
     )?);
-    let master_identity = age::x25519::Identity::from_str(&master_key_str)
+    let master_identity = MasterIdentity::from_str(&master_key_str)
         .map_err(|e| anyhow!("Invalid unwrapped master key: {e}"))?;
 
     let mut reader = std::io::Cursor::new(secret_ciphertext);
@@ -146,7 +147,7 @@ pub fn export_secret_to_age_file(
 
         let mut decrypted_opt: Option<Zeroizing<Vec<u8>>> = None;
         for mk in &candidate_master_keys {
-            if let Ok(id) = age::x25519::Identity::from_str(mk) {
+            if let Ok(id) = MasterIdentity::from_str(mk) {
                 let mut cursor = std::io::Cursor::new(&raw_bytes);
                 let mut out = Vec::new();
                 if crypto::decrypt_stream(&mut cursor, &mut out, &id).is_ok() {

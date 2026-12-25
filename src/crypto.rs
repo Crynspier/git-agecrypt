@@ -35,9 +35,50 @@ pub fn compute_cache_filename(key: &[u8], plaintext: &[u8]) -> String {
     format_cache_hash(&mac.finalize().into_bytes())
 }
 
-/// Generates a new random X25519 identity for the repository.
-pub fn generate_master_identity() -> (age::x25519::Identity, age::x25519::Recipient) {
-    let identity = age::x25519::Identity::generate();
+/// Only native age keys can be repository keys. SSH and plugin identities
+/// belong to collaborators and are used to open their individual envelopes.
+#[derive(Clone)]
+pub enum MasterIdentity {
+    Hybrid(age::pq::Identity),
+    Classic(age::x25519::Identity),
+}
+
+impl std::str::FromStr for MasterIdentity {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s.starts_with("AGE-SECRET-KEY-PQ-1") {
+            s.parse().map(Self::Hybrid)
+        } else {
+            s.parse().map(Self::Classic)
+        }
+    }
+}
+
+impl MasterIdentity {
+    pub fn to_public(&self) -> String {
+        match self {
+            Self::Hybrid(id) => id.to_public().to_string(),
+            Self::Classic(id) => id.to_public().to_string(),
+        }
+    }
+}
+
+impl age::Identity for MasterIdentity {
+    fn unwrap_stanza(
+        &self,
+        stanza: &age_core::format::Stanza,
+    ) -> Option<Result<age_core::format::FileKey, age::DecryptError>> {
+        match self {
+            Self::Hybrid(id) => id.unwrap_stanza(stanza),
+            Self::Classic(id) => id.unwrap_stanza(stanza),
+        }
+    }
+}
+
+/// Generate hybrid ML-KEM-768 + X25519 keys for new rings and rotations.
+pub fn generate_master_identity() -> (age::pq::Identity, age::pq::Recipient) {
+    let identity = age::pq::Identity::generate();
     let recipient = identity.to_public();
     (identity, recipient)
 }
@@ -989,7 +1030,7 @@ mod tests {
     fn test_generate_and_parse_master_identity() {
         let (identity, recipient) = generate_master_identity();
         let pub_str = recipient.to_string();
-        assert!(pub_str.starts_with("age1"));
+        assert!(pub_str.starts_with("age1pq1"));
 
         let parsed = parse_recipient(&pub_str).expect("Failed to parse recipient");
         let secret_str = identity.to_string();

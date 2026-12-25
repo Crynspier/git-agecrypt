@@ -1,5 +1,6 @@
 #![allow(unsafe_code)]
 
+use crate::crypto::MasterIdentity;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -234,7 +235,7 @@ impl GitRepo {
         Ok(guard)
     }
 
-    /// Reads and validates the local master key only if it parses as a valid X25519
+    /// Reads and validates the local master key only if it parses as a valid native age
     /// identity matching the ring's committed `repo.pub`. Avoids returning an empty or
     /// partially-written key during concurrent refreshes and eliminates double-read TOCTOU.
     fn read_fresh_master_key_for_ring(&self, ring: Option<&str>) -> Option<String> {
@@ -245,8 +246,8 @@ impl GitRepo {
             return None;
         }
         let key_str = self.read_local_master_key_for_ring(ring).ok()??;
-        let id = age::x25519::Identity::from_str(&key_str).ok()?;
-        if format!("{}", id.to_public()) == expected_pub {
+        let id = MasterIdentity::from_str(&key_str).ok()?;
+        if id.to_public() == expected_pub {
             Some(key_str)
         } else {
             None
@@ -405,8 +406,8 @@ impl GitRepo {
                 && let Ok(master_key) = crate::crypto::unwrap_master_key(&content, &identities)
             {
                 if let Some(ref exp) = expected_pub
-                    && let Ok(id) = age::x25519::Identity::from_str(&master_key)
-                    && format!("{}", id.to_public()) != *exp
+                    && let Ok(id) = MasterIdentity::from_str(&master_key)
+                    && id.to_public() != *exp
                 {
                     continue;
                 }

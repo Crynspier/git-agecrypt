@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use crate::crypto::MasterIdentity;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -528,7 +529,7 @@ impl GitRepo {
         let mut files_to_checkout = Vec::new();
         let mut files_to_renormalize = Vec::new();
         let active_master_id = if let Ok(Some(k)) = self.read_local_master_key_for_ring(ring) {
-            age::x25519::Identity::from_str(&k).ok()
+            MasterIdentity::from_str(&k).ok()
         } else {
             None
         };

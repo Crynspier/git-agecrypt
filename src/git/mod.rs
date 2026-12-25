@@ -7,6 +7,7 @@ mod lock;
 mod recovery;
 mod worktree;
 
+use crate::crypto::MasterIdentity;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -274,7 +275,7 @@ impl GitRepo {
     /// Checks if a ring is currently unlocked with a valid age master key.
     pub fn is_unlocked_for_ring(&self, ring: Option<&str>) -> bool {
         if let Ok(Some(key_str)) = self.read_local_master_key_for_ring(ring) {
-            age::x25519::Identity::from_str(&key_str).is_ok()
+            MasterIdentity::from_str(&key_str).is_ok()
         } else {
             false
         }
@@ -350,8 +351,8 @@ impl GitRepo {
             return Ok(false);
         }
 
-        if let Ok(identity) = age::x25519::Identity::from_str(&key_str) {
-            let actual_recipient = format!("{}", identity.to_public());
+        if let Ok(identity) = MasterIdentity::from_str(&key_str) {
+            let actual_recipient = identity.to_public();
             if actual_recipient != expected_recipient {
                 return Ok(true);
             }

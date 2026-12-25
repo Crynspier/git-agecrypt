@@ -1,3 +1,4 @@
+use crate::crypto::MasterIdentity;
 use std::fs;
 use std::str::FromStr;
 
@@ -695,9 +696,8 @@ impl GitRepo {
                                 if let Some(exp_pub) = ring_pub_keys.get(&ring)
                                     && let Ok(Some(local_key)) =
                                         self.read_local_master_key_for_ring(ring_opt)
-                                    && let Ok(active_id) =
-                                        age::x25519::Identity::from_str(&local_key)
-                                    && &active_id.to_public().to_string() == exp_pub
+                                    && let Ok(active_id) = MasterIdentity::from_str(&local_key)
+                                    && &active_id.to_public() == exp_pub
                                     && let Err(age::DecryptError::NoMatchingKeys) = decryptor
                                         .decrypt(std::iter::once(&active_id as &dyn age::Identity))
                                 {

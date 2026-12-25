@@ -238,7 +238,7 @@ impl GitRepo {
         let base_cache = self.local_state_dir_for_ring(ring).join("cache");
         let dir = if let Ok(pub_key) = fs::read_to_string(self.public_key_file_for_ring(ring)) {
             let digest = sha2::Sha256::digest(pub_key.trim().as_bytes());
-            let hash_hex = format!("{:x}", digest);
+            let hash_hex = crate::crypto::format_cache_hash(&digest);
             base_cache.join(&hash_hex[..16])
         } else {
             base_cache.join("default")

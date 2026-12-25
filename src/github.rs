@@ -29,25 +29,26 @@ pub fn fetch_github_keys(username: &str) -> Result<Vec<String>> {
     }
 
     let url = format!("https://github.com/{clean_user}.keys");
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(10))
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(10)))
         // H2: never follow redirects; a redirect could steer key retrieval to an
         // attacker-controlled or plaintext-HTTP endpoint.
-        .redirects(0)
-        .build();
+        .max_redirects(0)
+        .build()
+        .new_agent();
     let response = agent
         .get(&url)
-        .set("User-Agent", "git-agecrypt")
+        .header("User-Agent", "git-agecrypt")
         .call()
         .map_err(|e| match e {
-            ureq::Error::Status(404, _) => anyhow!("GitHub user '{clean_user}' was not found"),
-            ureq::Error::Status(403, _) | ureq::Error::Status(429, _) => anyhow!(
+            ureq::Error::StatusCode(404) => anyhow!("GitHub user '{clean_user}' was not found"),
+            ureq::Error::StatusCode(403) | ureq::Error::StatusCode(429) => anyhow!(
                 "GitHub API rate limit exceeded when fetching keys for '{clean_user}'. Please supply the public key file or string via --identity (-i) instead."
             ),
             other => anyhow!("Failed to fetch keys for GitHub user '{clean_user}': {other}"),
         })?;
 
-    if (300..400).contains(&response.status()) {
+    if response.status().is_redirection() {
         return Err(anyhow!(
             "Unexpected HTTP redirect ({}) when fetching keys for GitHub user '{clean_user}'; redirects are disabled for security.",
             response.status()
@@ -55,7 +56,7 @@ pub fn fetch_github_keys(username: &str) -> Result<Vec<String>> {
     }
 
     let mut buf = Vec::new();
-    let reader = response.into_reader();
+    let reader = response.into_body().into_reader();
     reader
         .take(512 * 1024)
         .read_to_end(&mut buf)

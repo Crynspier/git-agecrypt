@@ -731,7 +731,10 @@ fn test_deterministic_clean_caching_prevents_phantom_diffs() {
     // Advance file mtime by 1 hour (simulating an editor touch or build script touch)
     let now = std::time::SystemTime::now();
     let future = now + std::time::Duration::from_secs(3600);
-    filetime::set_file_mtime(&secret_file, filetime::FileTime::from_system_time(future))
+    std::fs::File::options()
+        .write(true)
+        .open(&secret_file)
+        .and_then(|f| f.set_modified(future))
         .expect("Failed to update file mtime");
 
     // Execute git status --porcelain: with deterministic caching, working tree MUST BE CLEAN!
@@ -1409,7 +1412,11 @@ fn test_hmac_cache_leak_protection() {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(secret_content.as_bytes());
-    let unkeyed_sha256 = format!("{:x}", hasher.finalize());
+    let unkeyed_sha256 = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
 
     // Check the cache directory
     let cache_root = repo.join(".git").join("git-agecrypt").join("cache");
@@ -2185,10 +2192,12 @@ fn test_intentional_0byte_secret_preserved_during_recovery() {
     assert_eq!(fs::metadata(&secret_file).unwrap().len(), 0);
 
     // Set file mtime to 300 seconds in the past (intentional modification outside crash window)
-    let past_time = filetime::FileTime::from_system_time(
-        std::time::SystemTime::now() - std::time::Duration::from_secs(300),
-    );
-    filetime::set_file_mtime(&secret_file, past_time).unwrap();
+    let past_time = std::time::SystemTime::now() - std::time::Duration::from_secs(300);
+    std::fs::File::options()
+        .write(true)
+        .open(&secret_file)
+        .and_then(|f| f.set_modified(past_time))
+        .unwrap();
 
     // Staging repo.key.locking (current mtime) simulates an interrupted lock transaction
     let state_dir = repo.join(".git").join("git-agecrypt");
@@ -2336,7 +2345,7 @@ fn test_pre_commit_blocks_staged_secret_with_revoked_key() {
     assert!(old_ciphertext.starts_with(b"age-encryption.org/v1\n"));
 
     // Enroll an identity so rekey has an active recipient
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_key = format!("{}", id.to_public());
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd
@@ -2422,10 +2431,12 @@ fn test_wal_journal_recovers_across_clock_jumps() {
     assert_eq!(fs::metadata(&secret_file).unwrap().len(), 0);
 
     // 4. Set mtime to 1 hour in the past (simulating machine sleep or clock drift)
-    let one_hour_ago = filetime::FileTime::from_system_time(
-        std::time::SystemTime::now() - std::time::Duration::from_secs(3600),
-    );
-    filetime::set_file_mtime(&secret_file, one_hour_ago).unwrap();
+    let one_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&secret_file)
+        .and_then(|f| f.set_modified(one_hour_ago))
+        .unwrap();
 
     // Run status command: discover() runs recover_interrupted_transaction()
     let mut status_cmd = Command::cargo_bin("git-agecrypt").unwrap();
@@ -2471,7 +2482,7 @@ fn test_concurrent_refresh_lock_adoption() {
     let refresh_lock = state_dir.join("refresh.lock");
 
     // Enroll an identity key
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_key = format!("{}", id.to_public());
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd
@@ -2504,7 +2515,7 @@ fn test_concurrent_refresh_lock_adoption() {
     let ciphertext_blob = git_out(repo, &["cat-file", "blob", "HEAD:service.secret.env"]);
 
     // Make local key stale
-    let dummy_id = age::x25519::Identity::generate();
+    let dummy_id = age::pq::Identity::generate();
     use age::secrecy::ExposeSecret;
     let old_fake_key = dummy_id.to_string();
     fs::write(&key_file, old_fake_key.expose_secret()).unwrap();
@@ -2562,7 +2573,7 @@ fn test_rekey_does_not_stage_dirty_non_secret_files() {
     init_cmd.current_dir(repo).arg("init").assert().success();
 
     // Enroll an identity
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_key = format!("{}", id.to_public());
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd
@@ -2655,7 +2666,7 @@ fn test_rewrap_resolves_historical_ciphertext() {
     init_cmd.current_dir(repo).arg("init").assert().success();
 
     // Alice's identity
-    let alice_id = age::x25519::Identity::generate();
+    let alice_id = age::pq::Identity::generate();
     use age::secrecy::ExposeSecret;
     let alice_priv = alice_id.to_string();
     let alice_pub = format!("{}", alice_id.to_public());
@@ -2759,7 +2770,7 @@ fn test_refresh_lock_breaks_on_dead_pid() {
     let refresh_lock = state_dir.join("refresh.lock");
 
     // Alice identity
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     use age::secrecy::ExposeSecret;
     let priv_str = id.to_string();
     let pub_key = format!("{}", id.to_public());
@@ -2792,7 +2803,7 @@ fn test_refresh_lock_breaks_on_dead_pid() {
     let ciphertext_blob = git_out(repo, &["cat-file", "blob", "HEAD:service.secret.env"]);
 
     // Invalidate local key so smudge needs auto-refresh
-    let dummy_id = age::x25519::Identity::generate();
+    let dummy_id = age::pq::Identity::generate();
     let old_fake_key = dummy_id.to_string();
     fs::write(&key_file, old_fake_key.expose_secret()).unwrap();
 
@@ -2902,7 +2913,7 @@ fn test_rekey_with_deleted_tracked_secret() {
     init_cmd.current_dir(repo).arg("init").assert().success();
 
     // Enroll an identity
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_key = format!("{}", id.to_public());
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd
@@ -2962,7 +2973,7 @@ fn test_rewrap_all_skips_plaintext_wip_drafts() {
     init_cmd.current_dir(repo).arg("init").assert().success();
 
     // Enroll an identity
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_key = format!("{}", id.to_public());
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd
@@ -3030,7 +3041,7 @@ fn test_rewrap_shallow_clone_guidance() {
         .success();
 
     // Alice identity
-    let alice_id = age::x25519::Identity::generate();
+    let alice_id = age::pq::Identity::generate();
     use age::secrecy::ExposeSecret;
     let alice_priv = alice_id.to_string();
     let alice_pub = format!("{}", alice_id.to_public());
@@ -3125,7 +3136,7 @@ fn test_color_ui_always_does_not_break_plumbing() {
     init_cmd.current_dir(repo).arg("init").assert().success();
 
     // Add recipient
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_key = format!("{}", id.to_public());
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd
@@ -3314,7 +3325,7 @@ fn test_rewrap_collaborator_added_after_secret_creation() {
     init_cmd.current_dir(repo).arg("init").assert().success();
 
     // Alice is initial recipient (Commit 1)
-    let alice_id = age::x25519::Identity::generate();
+    let alice_id = age::pq::Identity::generate();
     let alice_pub = format!("{}", alice_id.to_public());
     let mut add_alice = Command::cargo_bin("git-agecrypt").unwrap();
     add_alice
@@ -3342,7 +3353,7 @@ fn test_rewrap_collaborator_added_after_secret_creation() {
     run_git(repo, &["commit", "-m", "Commit 2: secret with Key 1"]);
 
     // Bob is enrolled LATER at Commit 3 (while Key 1 is still active)
-    let bob_id = age::x25519::Identity::generate();
+    let bob_id = age::pq::Identity::generate();
     let bob_pub = format!("{}", bob_id.to_public());
     let mut add_bob = Command::cargo_bin("git-agecrypt").unwrap();
     add_bob
@@ -3429,7 +3440,7 @@ fn test_rekey_with_pathspec_streaming() {
     init_cmd.current_dir(repo).arg("init").assert().success();
 
     // Add recipient
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_key = format!("{}", id.to_public());
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd
@@ -3549,7 +3560,7 @@ fn test_pre_push_hook_catches_committed_leak_with_clean_index() {
     let mut init_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     init_cmd.current_dir(repo).arg("init").assert().success();
 
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_key = format!("{}", id.to_public());
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd
@@ -3687,7 +3698,7 @@ fn test_pre_push_hook_ignores_dirty_staged_files() {
     let mut init_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     init_cmd.current_dir(repo).arg("init").assert().success();
 
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_key = format!("{}", id.to_public());
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd
@@ -3865,7 +3876,7 @@ fn test_rekey_with_zero_secrets() {
     let mut init_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     init_cmd.current_dir(repo).arg("init").assert().success();
 
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_key = format!("{}", id.to_public());
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd
@@ -3899,7 +3910,7 @@ fn test_rewrap_detached_head_commit() {
     let mut init_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     init_cmd.current_dir(repo).arg("init").assert().success();
 
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_key = format!("{}", id.to_public());
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd
@@ -3999,7 +4010,7 @@ fn test_pre_push_skips_deleted_secrets_and_submodules() {
     let mut init_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     init_cmd.current_dir(repo).arg("init").assert().success();
 
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_key = format!("{}", id.to_public());
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd
@@ -4088,7 +4099,7 @@ fn test_pre_push_allows_historical_rekeyed_commits_on_new_branch() {
     let mut init_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     init_cmd.current_dir(repo).arg("init").assert().success();
 
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_key = format!("{}", id.to_public());
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd
@@ -4302,7 +4313,7 @@ fn test_recipient_collision_protection() {
     init_cmd.current_dir(repo).arg("init").assert().success();
 
     // Alice 1
-    let id1 = age::x25519::Identity::generate();
+    let id1 = age::pq::Identity::generate();
     let pub1 = format!("{}", id1.to_public());
     let mut add1 = Command::cargo_bin("git-agecrypt").unwrap();
     add1.current_dir(repo)
@@ -4315,7 +4326,7 @@ fn test_recipient_collision_protection() {
     let content1 = fs::read_to_string(&key1_file).unwrap();
 
     // Alice 2 (different key with same label)
-    let id2 = age::x25519::Identity::generate();
+    let id2 = age::pq::Identity::generate();
     let pub2 = format!("{}", id2.to_public());
     let mut add2 = Command::cargo_bin("git-agecrypt").unwrap();
     add2.current_dir(repo)
@@ -4416,7 +4427,7 @@ fn test_sparse_checkout_cone_preservation() {
     init_cmd.current_dir(repo).arg("init").assert().success();
 
     // Enroll recipient
-    let alice_id = age::x25519::Identity::generate();
+    let alice_id = age::pq::Identity::generate();
     use age::secrecy::ExposeSecret;
     let alice_priv = alice_id.to_string();
     let alice_pub = format!("{}", alice_id.to_public());
@@ -4492,7 +4503,7 @@ fn test_smudge_passes_historical_ciphertext_without_crashing_checkout() {
     let mut init_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     init_cmd.current_dir(repo).arg("init").assert().success();
 
-    let alice_id = age::x25519::Identity::generate();
+    let alice_id = age::pq::Identity::generate();
     use age::secrecy::ExposeSecret;
     let alice_priv = alice_id.to_string();
     let alice_pub = format!("{}", alice_id.to_public());
@@ -4669,7 +4680,7 @@ fn test_textconv_gracefully_handles_historical_commits() {
     let mut init_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     init_cmd.current_dir(repo).arg("init").assert().success();
 
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_key = format!("{}", id.to_public());
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd
@@ -4717,7 +4728,7 @@ fn test_recipient_case_canonicalization_and_removal() {
     let mut init_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     init_cmd.current_dir(repo).arg("init").assert().success();
 
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_key = format!("{}", id.to_public());
 
     // Add recipient with mixed-case label "AliceDev"
@@ -4761,7 +4772,7 @@ fn test_rewrap_streams_large_secret_without_memory_spike() {
     let mut init_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     init_cmd.current_dir(repo).arg("init").assert().success();
 
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     use age::secrecy::ExposeSecret;
     let priv_str = id.to_string();
     let pub_str = format!("{}", id.to_public());
@@ -5068,7 +5079,7 @@ fn test_rewrap_from_subdirectory() {
     let mut init_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     init_cmd.current_dir(repo).arg("init").assert().success();
 
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     use age::secrecy::ExposeSecret;
     let priv_str = id.to_string();
     let pub_str = format!("{}", id.to_public());
@@ -5202,7 +5213,7 @@ fn test_refresh_working_tree_fallback_preserves_unrelated_files() {
     let mut init_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     init_cmd.current_dir(repo).arg("init").assert().success();
 
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     use age::secrecy::ExposeSecret;
     let priv_str = id.to_string();
     let pub_str = format!("{}", id.to_public());
@@ -5358,7 +5369,7 @@ fn test_add_recipient_rejects_both_identity_and_github() {
     let mut init_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     init_cmd.current_dir(repo).arg("init").assert().success();
 
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_str = format!("{}", id.to_public());
 
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
@@ -5402,7 +5413,7 @@ fn test_list_recipients_deterministic_alphabetical() {
 
     // Add 3 recipients in non-alphabetical order
     for name in &["charlie", "alice", "bob"] {
-        let id = age::x25519::Identity::generate();
+        let id = age::pq::Identity::generate();
         let pub_str = format!("{}", id.to_public());
         let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
         add_cmd
@@ -6343,8 +6354,8 @@ fn test_cache_cryptographic_verification_rejects_tampered_payload() {
 
     // Tamper with cache entry: write valid age ciphertext for DIFFERENT plaintext encrypted with a throwaway key
     let (throwaway_id, throwaway_rec) = (
-        age::x25519::Identity::generate(),
-        age::x25519::Identity::generate().to_public(),
+        age::pq::Identity::generate(),
+        age::pq::Identity::generate().to_public(),
     );
     drop(throwaway_id);
     let mut tampered_bytes = Vec::new();
@@ -6388,7 +6399,7 @@ fn test_rekey_purges_cache_directory() {
     let mut init_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     init_cmd.current_dir(repo).arg("init").assert().success();
 
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_str = id.to_public().to_string();
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd
@@ -6725,7 +6736,7 @@ fn test_complex_multi_generation_branch_rekey() {
     let mut init_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     init_cmd.current_dir(repo).arg("init").assert().success();
 
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     let pub_str = id.to_public().to_string();
     let mut add_cmd = Command::cargo_bin("git-agecrypt").unwrap();
     add_cmd

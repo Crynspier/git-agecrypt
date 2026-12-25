@@ -79,10 +79,12 @@ fn test_wal_journal_recovers_across_clock_jumps() {
     assert_eq!(fs::metadata(&secret_file).unwrap().len(), 0);
 
     // 4. Set mtime to 1 hour in the past (simulating machine sleep or clock drift)
-    let one_hour_ago = filetime::FileTime::from_system_time(
-        std::time::SystemTime::now() - std::time::Duration::from_secs(3600),
-    );
-    filetime::set_file_mtime(&secret_file, one_hour_ago).unwrap();
+    let one_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&secret_file)
+        .and_then(|f| f.set_modified(one_hour_ago))
+        .unwrap();
 
     // Run status command: discover() runs recover_interrupted_transaction()
     agecrypt_cmd(repo).arg("status").assert().success();

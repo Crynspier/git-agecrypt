@@ -103,7 +103,7 @@ fn bench_crypto(metrics: &mut Vec<Metric>) {
         ("4MB", 4 * 1024 * 1024),
     ];
 
-    let identity = age::x25519::Identity::generate();
+    let identity = age::pq::Identity::generate();
     let recipient = identity.to_public();
     let key_bytes = identity.to_string().expose_secret().as_bytes().to_vec();
 
@@ -187,7 +187,7 @@ fn bench_e2e(metrics: &mut Vec<Metric>, bin: &Path) {
     );
 
     assert!(run_cmd(repo, bin, &["init"]));
-    let identity = age::x25519::Identity::generate();
+    let identity = age::pq::Identity::generate();
     let sec = identity.to_string().expose_secret().to_string();
     let pub_key = identity.to_public().to_string();
     assert!(run_cmd(

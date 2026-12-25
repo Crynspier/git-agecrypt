@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use rand::Rng;
+use rand::RngExt;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::collections::HashMap;
@@ -81,15 +81,15 @@ fn test_stateful_random_git_state_machine() {
 
     let num_operations = 100;
     for op_idx in 0..num_operations {
-        let op_choice = rng.gen_range(0..11);
+        let op_choice = rng.random_range(0..11);
         let op = match op_choice {
             0 => {
-                let file_idx = rng.gen_range(0..secret_filenames.len());
-                let new_line = format!("RANDOM_VAL_{op_idx}={}\n", rng.gen_range(1000..9999));
+                let file_idx = rng.random_range(0..secret_filenames.len());
+                let new_line = format!("RANDOM_VAL_{op_idx}={}\n", rng.random_range(1000..9999));
                 Operation::EditSecret(file_idx, new_line)
             }
             1 => {
-                let file_idx = rng.gen_range(0..secret_filenames.len());
+                let file_idx = rng.random_range(0..secret_filenames.len());
                 Operation::GitAdd(file_idx)
             }
             2 => {
@@ -101,7 +101,7 @@ fn test_stateful_random_git_state_machine() {
                 Operation::GitCreateBranch(branch_name)
             }
             4 => {
-                let target_branch = branches[rng.gen_range(0..branches.len())].clone();
+                let target_branch = branches[rng.random_range(0..branches.len())].clone();
                 Operation::GitSwitchBranch(target_branch)
             }
             5 => Operation::GitStashPush,

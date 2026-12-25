@@ -63,7 +63,11 @@ fn test_hmac_cache_key_leak_protection() {
     // Unkeyed SHA-256 of "DEBUG=true\n"
     let mut hasher = Sha256::new();
     hasher.update(secret_content.as_bytes());
-    let unkeyed_sha256 = format!("{:x}", hasher.finalize());
+    let unkeyed_sha256 = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
 
     let cache_root = repo.join(".git").join("git-agecrypt").join("cache");
     let mut found_cache_entries = 0;

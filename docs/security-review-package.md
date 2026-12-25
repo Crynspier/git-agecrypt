@@ -157,16 +157,15 @@ Every `unsafe` block in the workspace is compiler-isolated to **3 small OS FFI f
 
 | Crate | Version | Security & Architectural Role |
 | :--- | :--- | :--- |
-| `age` | `0.12.1` (`armor`, `ssh`, `cli-common`, `plugin`) | Core cryptographic implementation of the age v1 specification (`X25519`, `ssh-ed25519`, `ssh-rsa`, `ChaCha20-Poly1305` STREAM, ASCII armor). |
+| `age` | `0.13.0` (`armor`, `ssh`, `cli-common`, `plugin`) | Core cryptographic implementation of the age v1 specification (`X25519`, `ssh-ed25519`, `ssh-rsa`, `ChaCha20-Poly1305` STREAM, ASCII armor). |
 | `zeroize` | `1.9` | Deterministic memory scrubbing (`Zeroizing<T>`) for unwrapped master keys and decrypted secret buffers on drop. |
-| `sha2` | `0.10` | RustCrypto SHA-256 for cache namespace derivation (`SHA256(repo.pub)`) and streaming plaintext hashing. |
-| `hmac` | `0.12` | RustCrypto HMAC-SHA256 keyed by `repo.key` for convergence cache filenames (prevents offline plaintext dictionary attacks against `.git/git-agecrypt/cache/`). |
+| `sha2` | `0.11` | RustCrypto SHA-256 for cache namespace derivation (`SHA256(repo.pub)`) and streaming plaintext hashing. |
+| `hmac` | `0.13` | RustCrypto HMAC-SHA256 keyed by `repo.key` for convergence cache filenames (prevents offline plaintext dictionary attacks against `.git/git-agecrypt/cache/`). |
 | `fs2` | `0.4` | Cross-platform OS-level file locking (`flock` on Unix, `LockFileEx` on Windows) for `recovery.lock`. |
 | `tempfile` | `3.27` | Secure `O_EXCL` temporary file creation for streaming spools (`>1 MiB`) and same-filesystem atomic persistence. |
-| `ureq` | `2.12` (`tls`) | Memory-safe TLS HTTP client (using `rustls`, no OpenSSL) solely for `add-recipient --github <user>`. |
+| `ureq` | `3.6` (`rustls`) | Memory-safe TLS HTTP client (using `rustls`, no OpenSSL) solely for `add-recipient --github <user>`. |
 | `libc` | `0.2` | POSIX syscall bindings (`openat`, `fcntl`, `prctl`, `SYS_memfd_create`). |
 | `content_inspector` | `0.2` | Fast whole-file binary inspection guarding 3-way merge drivers against binary corruption. |
-| `filetime` | `0.2.29` | Cross-platform file modification time manipulation for true LRU cache eviction ordering. |
 | `ctrlc` | `3.5` | Clean `SIGINT`/`Ctrl+C` exit handler (`exit(130)`), delegating rollback to startup WAL recovery. |
 | `clap` / `anyhow` / `glob` / `dirs` | Standard | CLI argument parsing, error context propagation, `.gitattributes` glob matching, and user home directory lookup. |
 

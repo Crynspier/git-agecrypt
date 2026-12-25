@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use anyhow::{Context, Result, anyhow};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
@@ -575,7 +575,10 @@ fn encrypt_plaintext_stream<R: Read, W: Write>(
 
             if is_valid {
                 // Touch mtime on cache hit to maintain true LRU (Least Recently Used) ordering
-                let _ = filetime::set_file_mtime(&cache_file, filetime::FileTime::now());
+                let _ = std::fs::File::options()
+                    .write(true)
+                    .open(&cache_file)
+                    .and_then(|f| f.set_modified(std::time::SystemTime::now()));
                 if let Ok(mut cached_reader) = File::open(&cache_file) {
                     io::copy(&mut cached_reader, &mut output)?;
                     output.flush()?;
@@ -945,7 +948,10 @@ pub fn smudge_stream<R: Read, W: Write>(
                 let _ = prune_cache_if_needed(c_dir, 500, 100 * 1024 * 1024);
             }
         } else {
-            let _ = filetime::set_file_mtime(&dest, filetime::FileTime::now());
+            let _ = std::fs::File::options()
+                .write(true)
+                .open(&dest)
+                .and_then(|f| f.set_modified(std::time::SystemTime::now()));
         }
     }
 
@@ -1247,9 +1253,12 @@ mod tests {
         for i in 0..8 {
             let file_path = cache_dir.join(format!("entry_{i}.age"));
             fs::write(&file_path, format!("cache payload {i}")).unwrap();
-            let file_time =
-                filetime::FileTime::from_system_time(now + std::time::Duration::from_secs(i * 10));
-            filetime::set_file_mtime(&file_path, file_time).unwrap();
+            let file_time = now + std::time::Duration::from_secs(i * 10);
+            std::fs::File::options()
+                .write(true)
+                .open(&file_path)
+                .and_then(|f| f.set_modified(file_time))
+                .unwrap();
         }
 
         assert_eq!(fs::read_dir(&cache_dir).unwrap().count(), 8);
@@ -1315,12 +1324,18 @@ mod tests {
 
         // Artificially set A to be much older than B
         let now = std::time::SystemTime::now();
-        let old_time =
-            filetime::FileTime::from_system_time(now - std::time::Duration::from_secs(300));
-        let mid_time =
-            filetime::FileTime::from_system_time(now - std::time::Duration::from_secs(100));
-        filetime::set_file_mtime(&path_a, old_time).unwrap();
-        filetime::set_file_mtime(&path_b, mid_time).unwrap();
+        let old_time = now - std::time::Duration::from_secs(300);
+        let mid_time = now - std::time::Duration::from_secs(100);
+        std::fs::File::options()
+            .write(true)
+            .open(&path_a)
+            .and_then(|f| f.set_modified(old_time))
+            .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path_b)
+            .and_then(|f| f.set_modified(mid_time))
+            .unwrap();
 
         // Now trigger a cache HIT on A:
         let mut out_a = Vec::new();

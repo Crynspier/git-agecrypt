@@ -35,8 +35,10 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 content_inspector = "0.2.4"
 fs2 = "0.4.3"
 glob = "0.3.4"
-ctrlc = "3.5.4"
 libc = "0.2.192"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+ctrlc = "3.5.4"
 
 [dev-dependencies]
 assert_cmd = "2.2.2"

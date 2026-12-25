@@ -165,7 +165,7 @@ Every `unsafe` block in the workspace is compiler-isolated to **3 small OS FFI f
 | `ureq` | `3.6` (`rustls`) | Memory-safe TLS HTTP client (using `rustls`, no OpenSSL) solely for `add-recipient --github <user>`. |
 | `libc` | `0.2` | POSIX syscall bindings (`openat`, `fcntl`, `prctl`, `SYS_memfd_create`). |
 | `content_inspector` | `0.2` | Fast whole-file binary inspection guarding 3-way merge drivers against binary corruption. |
-| `ctrlc` | `3.5` | Clean `SIGINT`/`Ctrl+C` exit handler (`exit(130)`), delegating rollback to startup WAL recovery. |
+| `ctrlc` | `3.5` | Use native SIGINT termination on macOS and `exit(130)` elsewhere. Both paths recover interrupted transactions at the next startup. |
 | `clap` / `anyhow` / `glob` / `dirs` | Standard | CLI argument parsing, error context propagation, `.gitattributes` glob matching, and user home directory lookup. |
 
 ---

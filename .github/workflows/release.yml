@@ -73,7 +73,12 @@ jobs:
           diff -qr . "$RUNNER_TEMP/release"
           test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
           gh release edit "$tag" --draft=false
-          gh release verify "$tag"
+          # GitHub generates the release attestation asynchronously after publication.
+          for retries in {12..0}; do
+            gh release verify "$tag" && break
+            if (( retries == 0 )); then exit 1; fi
+            sleep 5
+          done
           for file in *; do
             gh release verify-asset "$tag" "$file"
           done

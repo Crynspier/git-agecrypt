@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_call:
   push:
     branches: [ "main" ]
   pull_request:
@@ -17,8 +18,10 @@ jobs:
     name: Code Formatting & Doc Links
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Check code formatting
         run: cargo fmt --all -- --check
       - name: Verify documentation contains no machine-local links
@@ -32,9 +35,11 @@ jobs:
     name: Linter (Clippy)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run clippy
         run: cargo clippy --all-targets --all-features --locked -- -D warnings
       - name: Check rustdoc
@@ -47,11 +52,13 @@ jobs:
     name: MSRV Check (Rust 1.89.0)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: "1.89.0"
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check MSRV build
         run: cargo check --workspace --locked --verbose
 
@@ -59,13 +66,18 @@ jobs:
     name: Unit & Integration Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install external age CLI for clean-room interop tests
         run: |
-          sudo apt-get update
-          sudo apt-get install -y age
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz -o age.tar.gz
+          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz' | sha256sum -c -
+          tar -xzf age.tar.gz age/age age/age-keygen
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
       - name: Configure Git user identity for tests
         run: |
           git config --global user.name "CI Runner"
@@ -75,7 +87,7 @@ jobs:
           GIT_AGECRYPT_REQUIRE_AGE_CLI: "1"
         run: cargo test --workspace --locked --verbose
       - name: Check fuzz targets compile
-        run: cargo check --manifest-path fuzz/Cargo.toml
+        run: cargo check --locked --manifest-path fuzz/Cargo.toml
       - name: Compile benchmarks
         run: cargo bench --no-run --locked --verbose
 
@@ -83,60 +95,114 @@ jobs:
     name: Supply Chain Audit (cargo-deny)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
 
   build:
     name: Build Project
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build workspace
         run: cargo build --workspace --locked --verbose
 
   platform-matrix:
-    name: Platform Build and Smoke Test (${{ matrix.platform_name }})
+    name: Package ${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            platform_name: Linux x86_64
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            binary_name: git-agecrypt
-          - os: macos-15-intel
-            platform_name: macOS Intel
+            archive: git-agecrypt-linux-x86_64.tar.gz
+          - os: ubuntu-24.04
             target: x86_64-apple-darwin
-            binary_name: git-agecrypt
-          - os: macos-15
-            platform_name: macOS Apple Silicon
+            archive: git-agecrypt-macos-x86_64.tar.gz
+            macho: X86_64
+          - os: ubuntu-24.04
             target: aarch64-apple-darwin
-            binary_name: git-agecrypt
+            archive: git-agecrypt-macos-aarch64.tar.gz
+            macho: ARM64
           - os: windows-latest
-            platform_name: Windows x86_64
             target: x86_64-pc-windows-msvc
-            binary_name: git-agecrypt.exe
+            archive: git-agecrypt-windows-x86_64.zip
     runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCHIVE: ${{ matrix.archive }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - name: Configure Git user identity for tests
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Cross-compile macOS and verify Mach-O headers
+        if: matrix.macho
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+          CPU: ${{ matrix.macho }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --only-binary=:all: --require-hashes -r /dev/stdin <<'WHEELS'
+          cargo-zigbuild==0.25.1 --hash=sha256:629980ec64a07528b21e0493efe88780fe7faec40a473e25fcbfcff65261b76d
+          ziglang==0.17.1 --hash=sha256:ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54
+          WHEELS
+          export PATH="$RUNNER_TEMP/zig/bin:$PATH"
+          cargo zigbuild --locked --release --target "$TARGET"
+          llvm-objdump-18 --macho --private-headers "target/$TARGET/release/git-agecrypt" | awk '
+            $1 == "MH_MAGIC_64" && $2 == ENVIRON["CPU"] && $5 == "EXECUTE" { cpu = 1 }
+            $1 == "platform" && tolower($2) == "macos" { mac = 1 }
+            $1 == "minos" && $2 ~ /^11[.]0([.]0)?$/ { minimum = 1 }
+            END { exit !(cpu && mac && minimum) }
+          '
+      - name: Build native binary
+        if: ${{ !matrix.macho }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package Unix binary
+        if: runner.os == 'Linux'
+        run: |
+          tar -czf "$ARCHIVE" -C "target/$TARGET/release" git-agecrypt
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP" git-agecrypt
+          cmp "target/$TARGET/release/git-agecrypt" "$RUNNER_TEMP/git-agecrypt"
+      - name: Package Windows binary
+        if: runner.os == 'Windows'
+        run: |
+          Compress-Archive -Path "target/$env:TARGET/release/git-agecrypt.exe" -DestinationPath $env:ARCHIVE
+          Expand-Archive $env:ARCHIVE -DestinationPath $env:RUNNER_TEMP -Force
+      - name: Smoke-test packaged native binary
+        if: ${{ !matrix.macho }}
+        shell: bash
         run: |
           git config --global user.name "Platform Tester"
           git config --global user.email "platform@example.com"
-      - name: Build release binary
-        run: cargo build --release --locked --verbose
-      - name: Run platform smoke tests
-        shell: bash
-        run: |
-          ./target/release/${{ matrix.binary_name }} --help
-          ./target/release/${{ matrix.binary_name }} --version
-      - name: Run native macOS integration tests
-        if: runner.os == 'macOS'
-        run: cargo test --workspace --locked --tests --verbose
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          cd "$RUNNER_TEMP"
+          export PATH="$PWD:$PATH"
+          test "$(git-agecrypt --version)" = "git-agecrypt $version"
+          git init smoke
+          cd smoke
+          git-agecrypt init
+          grep -q '^age1pq1' .git-agecrypt/repo.pub
+          echo 'SMOKE=ok' > app.secret.env
+          git add .gitattributes .git-agecrypt app.secret.env
+          git-agecrypt check
+          git cat-file blob :app.secret.env | git-agecrypt smudge | grep -Fx 'SMOKE=ok'
       - name: Run native Windows integration tests
         if: runner.os == 'Windows'
         run: cargo test --workspace --locked --test integration_tests --test test_durability --test test_filesystem_security --test test_format_and_recovery_fixtures --test test_server_enforcement --test test_fuzz_boundaries --test test_run_fd_inheritance --test test_concurrency --test test_submodules_worktrees --test test_deep_merge --test test_rekey_chains --test test_scoped_rings --test test_recovery_lock_contract --test test_adversarial_harness --test test_case_collision_and_symlinks --verbose
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error

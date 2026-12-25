@@ -176,6 +176,7 @@ jobs:
           tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP" git-agecrypt
           cmp "target/$TARGET/release/git-agecrypt" "$RUNNER_TEMP/git-agecrypt"
       - name: Package Windows binary
+        shell: pwsh
         if: runner.os == 'Windows'
         run: |
           Compress-Archive -Path "target/$env:TARGET/release/git-agecrypt.exe" -DestinationPath $env:ARCHIVE

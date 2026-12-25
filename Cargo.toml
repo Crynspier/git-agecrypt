@@ -1,6 +1,7 @@
 [package]
 name = "agecrypt"
-version = "0.6.6"
+version = "0.7.0"
+publish = false
 rust-version = "1.89.0"
 # Rust language edition (RFC 3501, requires Rust 1.85+; let-chains are stable from Rust 1.88)
 edition = "2024"
@@ -8,7 +9,7 @@ authors = ["Leon Zjakić <117075643+Crynspier@users.noreply.github.com>"]
 description = "Modern, GPG-free Git secrets filter using age encryption and SSH keys"
 license = "Apache-2.0 OR MIT"
 readme = "README.md"
-repository = "https://github.com/Crynspier/git-agecrypt"
+repository = "https://github.com/yknx4/git-agecrypt"
 keywords = ["git", "age", "encryption", "secrets", "security"]
 categories = ["command-line-utilities", "cryptography", "development-tools"]
 

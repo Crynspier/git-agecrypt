@@ -1,11 +1,10 @@
 # `git-agecrypt`
 
-[![CI](https://github.com/Crynspier/git-agecrypt/actions/workflows/ci.yml/badge.svg)](https://github.com/Crynspier/git-agecrypt/actions/workflows/ci.yml)
-[![Release](https://github.com/Crynspier/git-agecrypt/actions/workflows/release.yml/badge.svg)](https://github.com/Crynspier/git-agecrypt/actions/workflows/release.yml)
-[![Crates.io Release](https://img.shields.io/crates/v/agecrypt?color=0284c7&label=crates.io&logo=rust)](https://crates.io/crates/agecrypt)
+[![CI](https://github.com/yknx4/git-agecrypt/actions/workflows/ci.yml/badge.svg)](https://github.com/yknx4/git-agecrypt/actions/workflows/ci.yml)
+[![Release](https://github.com/yknx4/git-agecrypt/actions/workflows/release.yml/badge.svg)](https://github.com/yknx4/git-agecrypt/actions/workflows/release.yml)
 [![Rust MSRV](https://img.shields.io/badge/rustc-1.89%2B-F44A00.svg?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![Platform Support](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-blue)](#installation--verification)
-[![Provenance: Sigstore](https://img.shields.io/badge/provenance-sigstore%20verified-success?logo=sigstore&logoColor=white)](https://github.com/Crynspier/git-agecrypt/releases)
+[![Provenance: Sigstore](https://img.shields.io/badge/provenance-sigstore%20verified-success?logo=sigstore&logoColor=white)](https://github.com/yknx4/git-agecrypt/releases)
 [![Format: age v1](https://img.shields.io/badge/format-age%20v1-7c3aed.svg)](https://age-encryption.org/v1)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
@@ -76,7 +75,7 @@ git-agecrypt unlock ~/.agecrypt-identity
 ## Installation & Verification
 
 ### 1. Prebuilt Release Binaries (Linux, macOS, Windows)
-Download the archive for your platform (`git-agecrypt-linux-x86_64.tar.gz`, `git-agecrypt-macos-x86_64.tar.gz`, `git-agecrypt-macos-aarch64.tar.gz`, or `git-agecrypt-windows-x86_64.zip`) and its `.sha256` checksum file from [GitHub Releases](https://github.com/Crynspier/git-agecrypt/releases), then verify its integrity and provenance:
+Download the archive for your platform (`git-agecrypt-linux-x86_64.tar.gz`, `git-agecrypt-macos-x86_64.tar.gz`, `git-agecrypt-macos-aarch64.tar.gz`, or `git-agecrypt-windows-x86_64.zip`) and its `.sha256` checksum file from [GitHub Releases](https://github.com/yknx4/git-agecrypt/releases), then verify its integrity and provenance:
 
 ```bash
 # Verify SHA-256 checksum (Linux / macOS)
@@ -84,13 +83,13 @@ shasum -a 256 --check git-agecrypt-linux-x86_64.tar.gz.sha256
 
 # Verify GitHub Sigstore build provenance attestation
 gh attestation verify git-agecrypt-linux-x86_64.tar.gz \
-  --repo Crynspier/git-agecrypt
+  --repo yknx4/git-agecrypt
 ```
 
 ### 2. Build from Source with Cargo
 ```bash
-# Install from crates.io (installs the `git-agecrypt` CLI binary):
-cargo install --locked agecrypt
+# Install this fork from its main branch:
+cargo install --locked --git https://github.com/yknx4/git-agecrypt.git agecrypt
 
 # Or from a local checkout:
 cargo install --path . --locked

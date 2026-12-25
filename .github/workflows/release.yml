@@ -1,312 +1,79 @@
-name: Release Assets
+name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Release tag (e.g. v0.6.6)'
-        required: true
-        default: 'v0.6.6'
 
-# Least privilege by default; individual jobs elevate only where required.
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-  # Tag resolved outside of shell contexts to prevent workflow script injection.
-  RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || github.event.inputs.tag }}
+concurrency:
+  group: release-${{ github.ref }}
 
 jobs:
-  # H7: a release must never ship bits that have not passed the full test suite.
-  release-gate:
-    name: Release Gate (Full Test Suite)
-    runs-on: ubuntu-latest
+  validate:
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.RELEASE_TAG }}
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - name: Install external age CLI for clean-room interop tests
+          persist-credentials: false
+      - name: Require a tag matching this checkout
         run: |
-          sudo apt-get update
-          sudo apt-get install -y age
-      - name: Configure Git user identity for tests
-        run: |
-          git config --global user.name "CI Runner"
-          git config --global user.email "ci@example.com"
-      - name: Validate tag matches Cargo.toml version
-        run: |
-          set -euo pipefail
-          if ! echo "$RELEASE_TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$'; then
-            echo "Invalid release tag '$RELEASE_TAG': must be a semantic version tag like v0.6.5 or v0.6.5-rc.1"
-            exit 1
-          fi
-          BASE_TAG="${RELEASE_TAG%%-*}"
-          EXPECTED="${BASE_TAG#v}"
-          ACTUAL=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          if [ "$EXPECTED" != "$ACTUAL" ]; then
-            echo "Tag '$RELEASE_TAG' does not match Cargo.toml version '$ACTUAL'"
-            exit 1
-          fi
-          echo "Version check OK: $ACTUAL (tag: $RELEASE_TAG)"
-      - name: Build workspace
-        run: cargo build --workspace --locked --verbose
-      - name: Run full test suite
-        env:
-          GIT_AGECRYPT_REQUIRE_AGE_CLI: "1"
-        run: cargo test --workspace --locked --verbose
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
+          test "$GITHUB_REF" = "refs/tags/v$version"
 
-  create-release:
-    name: Ensure Release Exists
-    needs: release-gate
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Ensure GitHub Release exists
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $RELEASE_TAG already exists"
-          elif [[ "$RELEASE_TAG" == *-* ]]; then
-            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --prerelease --generate-notes
-          else
-            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --generate-notes
-          fi
+  build:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
 
-  build-assets:
-    name: Build ${{ matrix.asset_name }}
-    needs: create-release
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       id-token: write
       attestations: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            asset_name: git-agecrypt-linux-x86_64.tar.gz
-            binary_name: git-agecrypt
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            asset_name: git-agecrypt-macos-x86_64.tar.gz
-            binary_name: git-agecrypt
-          - os: macos-15
-            target: aarch64-apple-darwin
-            asset_name: git-agecrypt-macos-aarch64.tar.gz
-            binary_name: git-agecrypt
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            asset_name: git-agecrypt-windows-x86_64.zip
-            binary_name: git-agecrypt.exe
-    runs-on: ${{ matrix.os }}
+      artifact-metadata: write
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          ref: ${{ env.RELEASE_TAG }}
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+          path: dist
+          merge-multiple: true
+      - name: Require all four archives and produce SHA-256 checksums
+        working-directory: dist
+        run: |
+          for file in git-agecrypt-{linux-x86_64,macos-aarch64,macos-x86_64}.tar.gz git-agecrypt-windows-x86_64.zip; do
+            test -s "$file"
+            sha256sum "$file" > "$file.sha256"
+          done
+          test "$(find . -type f | wc -l)" -eq 8
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - name: Build binary
-        run: cargo build --release --locked --target ${{ matrix.target }} --verbose
-      - name: Package asset (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          tar -czvf "${{ matrix.asset_name }}" -C target/${{ matrix.target }}/release "${{ matrix.binary_name }}"
-      - name: Package asset (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          tar -czvf "${{ matrix.asset_name }}" -C target/${{ matrix.target }}/release "${{ matrix.binary_name }}"
-      - name: Package asset (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          Compress-Archive -Path target/${{ matrix.target }}/release/${{ matrix.binary_name }} -DestinationPath "${{ matrix.asset_name }}"
-      - name: Smoke-test packaged binary (Unix)
-        if: runner.os != 'Windows'
-        run: |
-          EXPECTED_VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          VERSION=$(target/${{ matrix.target }}/release/${{ matrix.binary_name }} --version)
-          test "$VERSION" = "git-agecrypt $EXPECTED_VER"
-          tar -tzf "${{ matrix.asset_name }}" | grep -Fx "${{ matrix.binary_name }}"
-      - name: Smoke-test packaged binary (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $cargoToml = Get-Content -LiteralPath Cargo.toml
-          $expectedVer = ($cargoToml | Select-String '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          $version = & "target/${{ matrix.target }}/release/${{ matrix.binary_name }}" --version
-          if ($version -ne "git-agecrypt $expectedVer") { throw "Unexpected version: $version (expected git-agecrypt $expectedVer)" }
-          $extractPath = Join-Path $env:RUNNER_TEMP 'git-agecrypt-archive-check'
-          Remove-Item -LiteralPath $extractPath -Recurse -Force -ErrorAction SilentlyContinue
-          Expand-Archive -LiteralPath "${{ matrix.asset_name }}" -DestinationPath $extractPath
-          if (-not (Test-Path (Join-Path $extractPath "${{ matrix.binary_name }}"))) { throw 'Packaged executable is missing' }
-      # H7: emit a SHA256 checksum so users can verify integrity.
-      - name: Generate checksum (Unix)
-        if: runner.os == 'Linux' || runner.os == 'macOS'
-        run: |
-          shasum -a 256 "${{ matrix.asset_name }}" | awk '{print $1"  "$2}' > "${{ matrix.asset_name }}.sha256"
-          cat "${{ matrix.asset_name }}.sha256"
-          test "$(shasum -a 256 "${{ matrix.asset_name }}" | awk '{print $1}')" = "$(awk '{print $1}' "${{ matrix.asset_name }}.sha256")"
-      - name: Generate checksum (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          $h = (Get-FileHash -Algorithm SHA256 "${{ matrix.asset_name }}").Hash.ToLower()
-          "$h  ${{ matrix.asset_name }}" | Out-File -FilePath "${{ matrix.asset_name }}.sha256" -Encoding ascii
-          Get-Content "${{ matrix.asset_name }}.sha256"
-          $expected = (Get-Content "${{ matrix.asset_name }}.sha256").Trim().Split()[0]
-          if ($h -ne $expected) { throw 'Checksum file does not match asset' }
-      # H7: Sigstore build-provenance attestation for the release asset.
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
-        with:
-          subject-path: ${{ matrix.asset_name }}
-      - name: Upload asset to GitHub Release
-        shell: bash
+          subject-path: dist/*
+      - name: Verify provenance and publish the complete immutable release
+        working-directory: dist
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          gh release upload "$RELEASE_TAG" "${{ matrix.asset_name }}" "${{ matrix.asset_name }}.sha256" --clobber
-
-  verify-release:
-    name: Verify Release (${{ matrix.asset_name }})
-    needs: build-assets
-    permissions:
-      contents: read
-      attestations: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            asset_name: git-agecrypt-linux-x86_64.tar.gz
-            binary_name: git-agecrypt
-          - os: macos-15-intel
-            asset_name: git-agecrypt-macos-x86_64.tar.gz
-            binary_name: git-agecrypt
-          - os: macos-15
-            asset_name: git-agecrypt-macos-aarch64.tar.gz
-            binary_name: git-agecrypt
-          - os: windows-latest
-            asset_name: git-agecrypt-windows-x86_64.zip
-            binary_name: git-agecrypt.exe
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Download release asset and checksum
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "${{ matrix.asset_name }}" --pattern "${{ matrix.asset_name }}.sha256" --clobber
-      - name: Verify SHA-256 checksum, Sigstore attestation, and binary roundtrip (Unix)
-        if: runner.os != 'Windows'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          shasum -a 256 --check "${{ matrix.asset_name }}.sha256"
-          gh attestation verify "${{ matrix.asset_name }}" --repo "$GITHUB_REPOSITORY"
-          mkdir -p "$RUNNER_TEMP/verify-bin"
-          tar -xzf "${{ matrix.asset_name }}" -C "$RUNNER_TEMP/verify-bin"
-          chmod +x "$RUNNER_TEMP/verify-bin/${{ matrix.binary_name }}"
-          export PATH="$RUNNER_TEMP/verify-bin:$PATH"
-          git config --global user.name "Release Verifier"
-          git config --global user.email "verify@example.com"
-          REPO_DIR="$RUNNER_TEMP/verify-repo"
-          mkdir -p "$REPO_DIR"
-          cd "$REPO_DIR"
-          git init
-          git-agecrypt init
-          printf "*.secret.env filter=agecrypt diff=agecrypt merge=agecrypt -text\n" > .gitattributes
-          printf "RELEASE_SECRET=verified_123\n" > app.secret.env
-          git add .gitattributes .git-agecrypt app.secret.env
-          git commit -m "Verify release binary round-trip"
-          git cat-file -p HEAD:app.secret.env | head -n 1 | grep -Fx "age-encryption.org/v1"
-          git-agecrypt check
-          git-agecrypt inspect --format json
-      - name: Verify SHA-256 checksum, Sigstore attestation, and binary roundtrip (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $expected = (Get-Content ".\${{ matrix.asset_name }}.sha256").Split(' ')[0].Trim()
-          $actual = (Get-FileHash ".\${{ matrix.asset_name }}" -Algorithm SHA256).Hash.ToLower()
-          if ($expected -ne $actual) { throw "SHA-256 mismatch: expected $expected, got $actual" }
-          gh attestation verify "${{ matrix.asset_name }}" --repo "$env:GITHUB_REPOSITORY"
-          if ($LASTEXITCODE -ne 0) { throw "Attestation verification failed" }
-          $binDir = Join-Path $env:RUNNER_TEMP 'verify-bin'
-          Remove-Item -LiteralPath $binDir -Recurse -Force -ErrorAction SilentlyContinue
-          Expand-Archive -LiteralPath "${{ matrix.asset_name }}" -DestinationPath $binDir
-          $env:PATH = "$binDir;$env:PATH"
-          git config --global user.name "Release Verifier"
-          git config --global user.email "verify@example.com"
-          $repoDir = Join-Path $env:RUNNER_TEMP 'verify-repo'
-          Remove-Item -LiteralPath $repoDir -Recurse -Force -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory -Path $repoDir | Out-Null
-          Push-Location $repoDir
-          try {
-            git init
-            git-agecrypt init
-            Set-Content -Path .gitattributes -Value "*.secret.env filter=agecrypt diff=agecrypt merge=agecrypt -text`n" -NoNewline
-            Set-Content -Path app.secret.env -Value "RELEASE_SECRET=verified_123`n" -NoNewline
-            git add .gitattributes .git-agecrypt app.secret.env
-            git commit -m "Verify release binary round-trip"
-            $blob = git cat-file -p HEAD:app.secret.env
-            if (-not ($blob -join "`n").StartsWith("age-encryption.org/v1")) { throw "Committed blob is not encrypted" }
-            git-agecrypt check
-            if ($LASTEXITCODE -ne 0) { throw "git-agecrypt check failed" }
-            git-agecrypt inspect --format json | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "git-agecrypt inspect failed" }
-          } finally {
-            Pop-Location
-          }
-
-  deploy-crates-io:
-    name: Deploy to Crates.io
-    needs: verify-release
-    if: ${{ !contains((github.event_name == 'push' && github.ref_name || github.event.inputs.tag), '-') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    environment:
-      name: crates.io
-      url: https://crates.io/crates/agecrypt
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          ref: ${{ env.RELEASE_TAG }}
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
-      - name: Publish to crates.io (fail closed on errors)
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
-            echo "ERROR: CARGO_REGISTRY_TOKEN secret is not configured for the crates.io environment." >&2
-            exit 1
-          fi
-          set +e
-          OUTPUT=$(cargo publish --locked 2>&1)
-          STATUS=$?
-          set -e
-          echo "$OUTPUT"
-          if [ "$STATUS" -ne 0 ]; then
-            if echo "$OUTPUT" | grep -qE "crate version .* is already uploaded|already exists on crates.io"; then
-              echo "Version already published on crates.io; treating as idempotent success."
-            else
-              echo "ERROR: cargo publish failed with exit status $STATUS" >&2
-              exit "$STATUS"
-            fi
-          fi
+          sha256sum --check ./*.sha256
+          for file in *; do
+            gh attestation verify "$file" --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
+          done
+          tag="$GITHUB_REF_NAME"
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          flags=()
+          if [[ "$tag" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$tag" --verify-tag --generate-notes --draft "${flags[@]}" ./*
+          gh release download "$tag" --dir "$RUNNER_TEMP/release"
+          diff -qr . "$RUNNER_TEMP/release"
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          gh release edit "$tag" --draft=false
+          gh release verify "$tag"
+          for file in *; do
+            gh release verify-asset "$tag" "$file"
+          done

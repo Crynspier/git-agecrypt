@@ -8,9 +8,9 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
-libfuzzer-sys = "0.4"
+libfuzzer-sys = "0.4.13"
 agecrypt = { path = ".." }
-age = { version = "0.12.1", features = ["ssh", "armor", "cli-common", "plugin"] }
+age = { version = "0.13.0", features = ["ssh", "armor", "cli-common", "plugin"] }
 
 [[bin]]
 name = "fuzz_age_ciphertext"

@@ -2,9 +2,9 @@ mod common;
 
 use common::invariants::*;
 use common::*;
-use rand::Rng;
+use rand::RngExt;
+use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
-use rand_chacha::rand_core::SeedableRng;
 use std::collections::HashMap;
 use std::fs;
 use tempfile::tempdir;
@@ -93,7 +93,7 @@ fn test_generative_ring_generation_dag_matrix() {
 
     // Generative loop: perform random operations
     for step in 0..50 {
-        let op = rng.gen_range(0..10);
+        let op = rng.random_range(0..10);
 
         match op {
             0 => {
@@ -106,13 +106,13 @@ fn test_generative_ring_generation_dag_matrix() {
             1 => {
                 // Switch branch
                 if branches.len() > 1 {
-                    let target = &branches[rng.gen_range(0..branches.len())];
+                    let target = &branches[rng.random_range(0..branches.len())];
                     let _ = git_out_res(repo, &["checkout", target]);
                 }
             }
             2 => {
                 // Commit secret change
-                let ring_idx = rng.gen_range(0..ring_names.len());
+                let ring_idx = rng.random_range(0..ring_names.len());
                 let ring = ring_names[ring_idx];
                 let filename = if ring == "default" {
                     "app.secret.env".to_string()
@@ -132,9 +132,9 @@ fn test_generative_ring_generation_dag_matrix() {
             }
             3 => {
                 // Add recipient to ring
-                let ring_idx = rng.gen_range(0..ring_names.len());
+                let ring_idx = rng.random_range(0..ring_names.len());
                 let ring = ring_names[ring_idx];
-                let recip_idx = rng.gen_range(0..identities.len());
+                let recip_idx = rng.random_range(0..identities.len());
                 let generation = ring_generations[ring];
                 let name = format!("{}_g{}", identity_names[recip_idx], generation);
                 let res = agecrypt_cmd(repo)
@@ -154,7 +154,7 @@ fn test_generative_ring_generation_dag_matrix() {
             }
             4 => {
                 // Remove recipient from ring
-                let ring_idx = rng.gen_range(0..ring_names.len());
+                let ring_idx = rng.random_range(0..ring_names.len());
                 let ring = ring_names[ring_idx];
                 let generation = ring_generations[ring];
                 // Find a recipient to remove
@@ -164,7 +164,7 @@ fn test_generative_ring_generation_dag_matrix() {
                     .map(|(n, _, _)| n.clone())
                     .collect();
                 if !recipients.is_empty() {
-                    let name = &recipients[rng.gen_range(0..recipients.len())];
+                    let name = &recipients[rng.random_range(0..recipients.len())];
                     let res = agecrypt_cmd(repo)
                         .args(["remove-recipient", name, "--ring", ring])
                         .output();
@@ -175,7 +175,7 @@ fn test_generative_ring_generation_dag_matrix() {
             }
             5 => {
                 // Rekey ring
-                let ring_idx = rng.gen_range(0..ring_names.len());
+                let ring_idx = rng.random_range(0..ring_names.len());
                 let ring = ring_names[ring_idx];
                 let res = agecrypt_cmd(repo)
                     .args(["rekey", "-f", "--ring", ring])
@@ -193,7 +193,7 @@ fn test_generative_ring_generation_dag_matrix() {
             }
             6 => {
                 // Lock ring
-                let ring_idx = rng.gen_range(0..ring_names.len());
+                let ring_idx = rng.random_range(0..ring_names.len());
                 let ring = ring_names[ring_idx];
                 let _ = agecrypt_cmd(repo)
                     .args(["lock", "-f", "--ring", ring])
@@ -201,7 +201,7 @@ fn test_generative_ring_generation_dag_matrix() {
             }
             7 => {
                 // Unlock ring with first identity
-                let ring_idx = rng.gen_range(0..ring_names.len());
+                let ring_idx = rng.random_range(0..ring_names.len());
                 let ring = ring_names[ring_idx];
                 let key_dir = tempdir().expect("Failed to create keydir");
                 let id_file = key_dir.path().join("test.key");
@@ -213,13 +213,13 @@ fn test_generative_ring_generation_dag_matrix() {
             8 => {
                 // Merge branches
                 if branches.len() > 1 {
-                    let target = &branches[rng.gen_range(0..branches.len())];
+                    let target = &branches[rng.random_range(0..branches.len())];
                     let _ = git_out_res(repo, &["merge", target, "-m", "Merge"]);
                 }
             }
             _ => {
                 // Create new secret file for random ring
-                let ring_idx = rng.gen_range(0..ring_names.len());
+                let ring_idx = rng.random_range(0..ring_names.len());
                 let ring = ring_names[ring_idx];
                 let filename = if ring == "default" {
                     format!("secret_{step}.secret.env")

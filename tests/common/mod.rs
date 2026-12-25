@@ -113,6 +113,7 @@ pub fn init_repo(repo: &Path) {
 /// Generates a test X25519 identity keypair (secret_key, public_key)
 pub fn generate_test_identity() -> (String, String) {
     use age::secrecy::ExposeSecret;
+    #[allow(deprecated)] // Exercise existing classic collaborator identities.
     let id = age::x25519::Identity::generate();
     let secret = id.to_string();
     let public = id.to_public().to_string();

@@ -114,7 +114,7 @@ age --decrypt --identity ~/.config/age/keys.txt /tmp/prod.env.age
 ### 5.2 Clean-Room Manual Recovery (Without `git-agecrypt` Installed)
 Because `git-agecrypt` Format Version 1 uses 100% standard `age` v1 primitives, you can recover every secret in a repository using **only** `git` and the standard [`age` CLI](https://github.com/FiloSottile/age) even if `git-agecrypt` is completely unavailable:
 
-1. **Unwrap the repository master key (`AGE-SECRET-KEY-1...`) from your recipient envelope** in `.git-agecrypt/keys/<your_name>.age` using your personal `age` or SSH private key:
+1. **Unwrap the repository master key (`AGE-SECRET-KEY-PQ-1...` or classic `AGE-SECRET-KEY-1...`) from your recipient envelope** in `.git-agecrypt/keys/<your_name>.age` using your personal `age` or SSH private key:
    ```bash
    grep -v '^#' .git-agecrypt/keys/alice.age | age --decrypt --identity ~/.ssh/id_ed25519 > /tmp/recovered-repo.key
    chmod 600 /tmp/recovered-repo.key

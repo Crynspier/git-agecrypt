@@ -1,17 +1,16 @@
 # `git-agecrypt`
 
-[![CI](https://github.com/Crynspier/git-agecrypt/actions/workflows/ci.yml/badge.svg)](https://github.com/Crynspier/git-agecrypt/actions/workflows/ci.yml)
-[![Release](https://github.com/Crynspier/git-agecrypt/actions/workflows/release.yml/badge.svg)](https://github.com/Crynspier/git-agecrypt/actions/workflows/release.yml)
-[![Crates.io Release](https://img.shields.io/crates/v/agecrypt?color=0284c7&label=crates.io&logo=rust)](https://crates.io/crates/agecrypt)
-[![Rust MSRV](https://img.shields.io/badge/rustc-1.88%2B-F44A00.svg?logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![CI](https://github.com/yknx4/git-agecrypt/actions/workflows/ci.yml/badge.svg)](https://github.com/yknx4/git-agecrypt/actions/workflows/ci.yml)
+[![Release](https://github.com/yknx4/git-agecrypt/actions/workflows/release.yml/badge.svg)](https://github.com/yknx4/git-agecrypt/actions/workflows/release.yml)
+[![Rust MSRV](https://img.shields.io/badge/rustc-1.89%2B-F44A00.svg?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![Platform Support](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-blue)](#installation--verification)
-[![Provenance: Sigstore](https://img.shields.io/badge/provenance-sigstore%20verified-success?logo=sigstore&logoColor=white)](https://github.com/Crynspier/git-agecrypt/releases)
+[![Provenance: Sigstore](https://img.shields.io/badge/provenance-sigstore%20verified-success?logo=sigstore&logoColor=white)](https://github.com/yknx4/git-agecrypt/releases)
 [![Format: age v1](https://img.shields.io/badge/format-age%20v1-7c3aed.svg)](https://age-encryption.org/v1)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 **Transparent, GPG-free Git file encryption powered by [`age`](https://age-encryption.org/) and existing SSH keys.**
 
-`git-agecrypt` encrypts sensitive files (`*.secret.env`, `secrets/**`, certificates, configuration files) transparently inside Git repositories using Git's native `clean`, `smudge`, `textconv`, and 3-way `merge` drivers. Files stay decrypted in your local working tree while unlocked, and are guaranteed to be stored as binary **age v1** (`X25519` + `ChaCha20-Poly1305`) ciphertext in the Git index, commit history, and remote servers.
+`git-agecrypt` encrypts sensitive files (`*.secret.env`, `secrets/**`, certificates, configuration files) transparently inside Git repositories using Git's native `clean`, `smudge`, `textconv`, and 3-way `merge` drivers. Files stay decrypted in your local working tree while unlocked, and are guaranteed to be stored as binary **age v1** (hybrid ML-KEM-768 + X25519, ChaCha20-Poly1305) ciphertext in the Git index, commit history, and remote servers.
 
 ![git-agecrypt Architecture and Trust Boundary Diagram](docs/architecture.svg)
 
@@ -21,7 +20,7 @@
 
 | Capability | `git-agecrypt` | `git-crypt` | `sops` |
 | :--- | :--- | :--- | :--- |
-| **Cryptographic Backend** | Modern `age` v1 (`X25519` + `ChaCha20-Poly1305`) | Legacy GPG keyring (`gpg`) or symmetric key | `age`, PGP, Cloud KMS |
+| **Cryptographic Backend** | Modern `age` v1 (hybrid ML-KEM-768 + X25519, ChaCha20-Poly1305) | Legacy GPG keyring (`gpg`) or symmetric key | `age`, PGP, Cloud KMS |
 | **Uses Existing SSH Keys (`id_ed25519` / `id_rsa`)** | Yes (native `age-ssh`) | No | Via `ssh-to-age` conversion |
 | **Transparent Git Working Tree (`clean`/`smudge`)** | Yes (any text or binary file) | Yes | No (manual edit/decrypt wrapper) |
 | **Key Revocation & Rotation (`rekey` + `rewrap`)** | Built-in (`git-agecrypt rekey` & `rewrap`) | Not built-in | Manual `sops updatekeys` |
@@ -32,14 +31,23 @@
 
 ---
 
+## Post-quantum keys
+
+New rings and `rekey` use hybrid ML-KEM-768 + X25519. Existing classic rings remain readable and writable. Upgrade all clients before rotating a ring. Rotation covers the current files only. Earlier commits retain their original protection.
+
+Each recipient can recover the same ring key independently. For post-quantum protection, enroll **only hybrid recipients**. SSH keys (including `--github`) and classic age identities still work, but each adds a classical recovery path. Check `git-agecrypt inspect` for `mlkem768x25519` recipients. Remove any classic envelopes, then rekey. This fork requires explicit enrollment, even when a default SSH key exists.
+
 ## 60-Second Quickstart
+
+With age 1.4 or newer, generate your private identity outside the repository and keep a secure backup. Enroll at least one recipient before locking.
 
 ```bash
 # 1. Initialize git-agecrypt in your Git repository (creates .gitattributes, repo.pub, and hooks)
 git-agecrypt init
 
-# 2. Enroll a teammate or CI runner using an age or SSH public key (or --github <username>)
-git-agecrypt add-recipient -i ~/.ssh/id_ed25519.pub -n alice
+# 2. Generate once, then enroll the public recipient
+age-keygen -o ~/.agecrypt-identity
+git-agecrypt add-recipient -i "$(age-keygen -y ~/.agecrypt-identity)" -n alice
 
 # 3. Create a secret file matching .gitattributes and commit normally
 mkdir -p secrets
@@ -53,7 +61,7 @@ git show HEAD:secrets/app.secret.env | head -c 21
 
 # 5. Lock the working tree when done (or unlock on a fresh clone with `git-agecrypt unlock`)
 git-agecrypt lock
-git-agecrypt unlock ~/.ssh/id_ed25519
+git-agecrypt unlock ~/.agecrypt-identity
 ```
 
 > [!TIP]
@@ -67,7 +75,7 @@ git-agecrypt unlock ~/.ssh/id_ed25519
 ## Installation & Verification
 
 ### 1. Prebuilt Release Binaries (Linux, macOS, Windows)
-Download the archive for your platform (`git-agecrypt-linux-x86_64.tar.gz`, `git-agecrypt-macos-x86_64.tar.gz`, `git-agecrypt-macos-aarch64.tar.gz`, or `git-agecrypt-windows-x86_64.zip`) and its `.sha256` checksum file from [GitHub Releases](https://github.com/Crynspier/git-agecrypt/releases), then verify its integrity and provenance:
+Download the archive for your platform (`git-agecrypt-linux-x86_64.tar.gz`, `git-agecrypt-macos-x86_64.tar.gz`, `git-agecrypt-macos-aarch64.tar.gz`, or `git-agecrypt-windows-x86_64.zip`) and its `.sha256` checksum file from [GitHub Releases](https://github.com/yknx4/git-agecrypt/releases), then verify its integrity and provenance:
 
 ```bash
 # Verify SHA-256 checksum (Linux / macOS)
@@ -75,13 +83,13 @@ shasum -a 256 --check git-agecrypt-linux-x86_64.tar.gz.sha256
 
 # Verify GitHub Sigstore build provenance attestation
 gh attestation verify git-agecrypt-linux-x86_64.tar.gz \
-  --repo Crynspier/git-agecrypt
+  --repo yknx4/git-agecrypt
 ```
 
 ### 2. Build from Source with Cargo
 ```bash
-# Install from crates.io (installs the `git-agecrypt` CLI binary):
-cargo install --locked agecrypt
+# Install this fork from its main branch:
+cargo install --locked --git https://github.com/yknx4/git-agecrypt.git agecrypt
 
 # Or from a local checkout:
 cargo install --path . --locked

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use crate::crypto::MasterIdentity;
 use std::io::{self, BufRead, IsTerminal, Read};
 use std::process::Stdio;
 use std::str::FromStr;
@@ -371,7 +372,7 @@ impl GitRepo {
                         let file_master_id = if let Ok(Some(k)) =
                             self.read_local_master_key_for_ring(file_ring.as_deref())
                         {
-                            age::x25519::Identity::from_str(&k).ok()
+                            MasterIdentity::from_str(&k).ok()
                         } else {
                             None
                         };
@@ -911,7 +912,7 @@ impl GitRepo {
                         let file_master_id = if let Ok(Some(k)) =
                             self.read_local_master_key_for_ring(file_ring.as_deref())
                         {
-                            age::x25519::Identity::from_str(&k).ok()
+                            MasterIdentity::from_str(&k).ok()
                         } else {
                             None
                         };

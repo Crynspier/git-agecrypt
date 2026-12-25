@@ -146,10 +146,12 @@ fn test_refresh_lock_breaks_on_dead_pid() {
     fs::write(&refresh_lock, "999999\n").unwrap();
 
     // Set lock mtime to 1 hour ago
-    let one_hour_ago = filetime::FileTime::from_system_time(
-        std::time::SystemTime::now() - std::time::Duration::from_secs(3600),
-    );
-    filetime::set_file_mtime(&refresh_lock, one_hour_ago).unwrap();
+    let one_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&refresh_lock)
+        .and_then(|f| f.set_modified(one_hour_ago))
+        .unwrap();
 
     // Run status command: should automatically sweep and clear stale dead PID lock
     agecrypt_cmd(repo).arg("status").assert().success();

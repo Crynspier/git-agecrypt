@@ -1,3 +1,4 @@
+use crate::crypto::MasterIdentity;
 use std::fs::{self, File};
 use std::io::Read;
 use std::str::FromStr;
@@ -99,7 +100,9 @@ pub struct RepositoryInspection {
 
 fn classify_recipient_type(pub_key: &str) -> &'static str {
     let trimmed = pub_key.trim();
-    if trimmed.starts_with("age1") {
+    if trimmed.starts_with("age1pq1") {
+        "mlkem768x25519"
+    } else if trimmed.starts_with("age1") {
         "x25519"
     } else if trimmed.starts_with("ssh-ed25519") {
         "ssh-ed25519"
@@ -345,14 +348,14 @@ pub fn inspect_repository(
         let local_master_key_present = key_path.exists();
         let mut local_master_key_valid = false;
         let mut local_master_key_matches_pub = false;
-        let mut active_identity: Option<age::x25519::Identity> = None;
+        let mut active_identity: Option<MasterIdentity> = None;
 
         if local_master_key_present {
             match repo.read_local_master_key_for_ring(ring_opt) {
-                Ok(Some(k)) => match age::x25519::Identity::from_str(&k) {
+                Ok(Some(k)) => match MasterIdentity::from_str(&k) {
                     Ok(id) => {
                         local_master_key_valid = true;
-                        let derived_pub = id.to_public().to_string();
+                        let derived_pub = id.to_public();
                         if let Some(ref exp_pub) = public_key {
                             if &derived_pub == exp_pub {
                                 local_master_key_matches_pub = true;

@@ -26,6 +26,9 @@ fn main() {
     // Intercept SIGINT/Ctrl+C to terminate cleanly. Any interrupted lock transaction
     // will be deterministically recovered on the next command via GitRepo::recover_interrupted_transaction,
     // avoiding multithreaded Windows sharing violations (ERROR_SHARING_VIOLATION).
+    // macOS uses native SIGINT termination. ctrlc would require the Apple SDK
+    // for dispatch2, and the handler only exits (recovery runs on next startup).
+    #[cfg(not(target_os = "macos"))]
     let _ = ctrlc::set_handler(move || {
         process::exit(130);
     });

@@ -73,27 +73,13 @@ pub(super) fn cmd_init_locked(
         let (identity, recipient) = crypto::generate_master_identity();
         git::write_atomic_metadata_file(&pub_file, format!("{recipient}\n").as_bytes())?;
         repo.save_local_master_key_for_ring(identity.to_string().expose_secret(), ring_opt)?;
-        if let Some(r) = named_ring {
-            eprintln!("Generated new 256-bit repository master key for ring '{r}'.");
-            eprintln!("Public key saved to {}: {recipient}", pub_file.display());
-        } else {
-            eprintln!("Generated new 256-bit repository master key.");
-            eprintln!("Public key saved to .git-agecrypt/repo.pub: {recipient}");
-        }
-
-        // Auto-enroll default SSH key if present
-        if let Some(ssh_pub) = find_default_ssh_public_key()
-            && let Ok(recipient_box) = crypto::parse_recipient(&ssh_pub)
-        {
-            let wrapped = crypto::wrap_master_key_with_metadata(
-                identity.to_string().expose_secret(),
-                recipient_box.as_ref(),
-                &ssh_pub,
-            )?;
-            let initial_key_file = keys_dir.join("initial_user.age");
-            git::write_atomic_metadata_file(&initial_key_file, wrapped.as_bytes())?;
-            eprintln!("Automatically enrolled your local SSH public key as a recipient.");
-        }
+        eprintln!(
+            "Generated a hybrid ML-KEM-768 + X25519 key in {}.",
+            pub_file.display()
+        );
+        eprintln!(
+            "Enroll a recipient with 'git-agecrypt add-recipient' before locking. SSH keys are not enrolled automatically."
+        );
     }
 
     // Configure git config filters
@@ -388,24 +374,4 @@ pub(crate) fn cmd_migrate(identity: Option<&str>) -> Result<()> {
     eprintln!("  git commit -m 'Migrate secrets encryption from git-crypt to git-agecrypt'");
 
     Ok(())
-}
-
-fn find_default_ssh_public_key() -> Option<String> {
-    let home = dirs::home_dir()?;
-    let candidates = [
-        home.join(".ssh").join("id_ed25519.pub"),
-        home.join(".ssh").join("id_rsa.pub"),
-    ];
-
-    for path in candidates {
-        if path.exists()
-            && let Ok(content) = fs::read_to_string(&path)
-        {
-            let trimmed = content.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
 }

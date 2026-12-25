@@ -1,5 +1,6 @@
 #![allow(unsafe_code)]
 
+use git_agecrypt::crypto::MasterIdentity;
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::fs::File;
@@ -342,7 +343,7 @@ pub(crate) fn cmd_run(
                     path.display()
                 ));
             };
-            let id = age::x25519::Identity::from_str(master_key.as_str())
+            let id = MasterIdentity::from_str(master_key.as_str())
                 .map_err(|e| anyhow!("Invalid master key identity: {e}"))?;
             let decryptor = age::Decryptor::new(&bytes[..]).map_err(|e| {
                 anyhow!(

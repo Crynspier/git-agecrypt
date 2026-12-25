@@ -17,9 +17,9 @@ mod common;
 use common::invariants::*;
 use common::shadow_model::*;
 use common::*;
-use rand::Rng;
+use rand::RngExt;
+use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
-use rand_chacha::rand_core::SeedableRng;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -727,28 +727,28 @@ fn draw_op(step: usize, action_type: u32, rng: &mut ChaCha8Rng, h: &Harness) -> 
     let rings = ["default", "prod", "dev"];
     match action_type {
         0 => {
-            let file_idx = rng.gen_range(0..h.all_files.len());
+            let file_idx = rng.random_range(0..h.all_files.len());
             let new_val = format!(
                 "SECRET_KEY_{file_idx}=val_step_{step}_{}\n",
-                rng.gen_range(1000..9999)
+                rng.random_range(1000..9999)
             );
             EditSecret(file_idx, new_val)
         }
         1 => {
             let new_name = format!("secret_{step}.secret.env");
-            let content = format!("NEW_SECRET_{step}=val_{}\n", rng.gen_range(1000..9999));
+            let content = format!("NEW_SECRET_{step}=val_{}\n", rng.random_range(1000..9999));
             CreateSecret(new_name, content)
         }
         2 => {
             if h.all_files.len() > 1 {
-                DeleteSecret(rng.gen_range(0..h.all_files.len()))
+                DeleteSecret(rng.random_range(0..h.all_files.len()))
             } else {
                 DeleteSecret(0)
             }
         }
         3 => {
             if !h.all_files.is_empty() {
-                let file_idx = rng.gen_range(0..h.all_files.len());
+                let file_idx = rng.random_range(0..h.all_files.len());
                 RenameSecret(file_idx, format!("renamed_{step}.secret.env"))
             } else {
                 RenameSecret(0, "none".to_string())
@@ -767,7 +767,7 @@ fn draw_op(step: usize, action_type: u32, rng: &mut ChaCha8Rng, h: &Harness) -> 
         }
         6 => {
             if !h.all_files.is_empty() {
-                GitAdd(rng.gen_range(0..h.all_files.len()))
+                GitAdd(rng.random_range(0..h.all_files.len()))
             } else {
                 GitAdd(0)
             }
@@ -775,7 +775,7 @@ fn draw_op(step: usize, action_type: u32, rng: &mut ChaCha8Rng, h: &Harness) -> 
         7 => GitAddAll,
         8 => {
             if !h.all_files.is_empty() {
-                let file_idx = rng.gen_range(0..h.all_files.len());
+                let file_idx = rng.random_range(0..h.all_files.len());
                 GitAddPartial(file_idx, format!("PARTIAL_{step}=staged\n"))
             } else {
                 GitAddPartial(0, String::new())
@@ -783,7 +783,7 @@ fn draw_op(step: usize, action_type: u32, rng: &mut ChaCha8Rng, h: &Harness) -> 
         }
         9 => {
             if !h.all_files.is_empty() {
-                GitUnstage(rng.gen_range(0..h.all_files.len()))
+                GitUnstage(rng.random_range(0..h.all_files.len()))
             } else {
                 GitUnstage(0)
             }
@@ -793,7 +793,7 @@ fn draw_op(step: usize, action_type: u32, rng: &mut ChaCha8Rng, h: &Harness) -> 
         12 => {
             if h.shadow.branches.len() > 1 {
                 let bs = sorted_branches(h);
-                GitMerge(bs[rng.gen_range(0..bs.len())].clone())
+                GitMerge(bs[rng.random_range(0..bs.len())].clone())
             } else {
                 GitMerge("none".to_string())
             }
@@ -801,49 +801,49 @@ fn draw_op(step: usize, action_type: u32, rng: &mut ChaCha8Rng, h: &Harness) -> 
         13 => {
             if h.shadow.branches.len() > 1 {
                 let bs = sorted_branches(h);
-                GitRebase(bs[rng.gen_range(0..bs.len())].clone())
+                GitRebase(bs[rng.random_range(0..bs.len())].clone())
             } else {
                 GitRebase("none".to_string())
             }
         }
         14 => {
             if !h.commit_shas.is_empty() {
-                GitCherryPick(h.commit_shas[rng.gen_range(0..h.commit_shas.len())].clone())
+                GitCherryPick(h.commit_shas[rng.random_range(0..h.commit_shas.len())].clone())
             } else {
                 GitCherryPick("none".to_string())
             }
         }
         15 => {
             if !h.commit_shas.is_empty() {
-                GitRevert(h.commit_shas[rng.gen_range(0..h.commit_shas.len())].clone())
+                GitRevert(h.commit_shas[rng.random_range(0..h.commit_shas.len())].clone())
             } else {
                 GitRevert("none".to_string())
             }
         }
         16 => {
             if !h.commit_shas.is_empty() {
-                GitResetSoft(h.commit_shas[rng.gen_range(0..h.commit_shas.len())].clone())
+                GitResetSoft(h.commit_shas[rng.random_range(0..h.commit_shas.len())].clone())
             } else {
                 GitResetSoft("none".to_string())
             }
         }
         17 => {
             if !h.commit_shas.is_empty() {
-                GitResetMixed(h.commit_shas[rng.gen_range(0..h.commit_shas.len())].clone())
+                GitResetMixed(h.commit_shas[rng.random_range(0..h.commit_shas.len())].clone())
             } else {
                 GitResetMixed("none".to_string())
             }
         }
         18 => {
             if !h.commit_shas.is_empty() {
-                GitResetHard(h.commit_shas[rng.gen_range(0..h.commit_shas.len())].clone())
+                GitResetHard(h.commit_shas[rng.random_range(0..h.commit_shas.len())].clone())
             } else {
                 GitResetHard("none".to_string())
             }
         }
         19 => {
             if !h.all_files.is_empty() {
-                GitRestore(rng.gen_range(0..h.all_files.len()))
+                GitRestore(rng.random_range(0..h.all_files.len()))
             } else {
                 GitRestore(0)
             }
@@ -851,7 +851,7 @@ fn draw_op(step: usize, action_type: u32, rng: &mut ChaCha8Rng, h: &Harness) -> 
         20 => {
             if h.shadow.branches.len() > 1 {
                 let bs = sorted_branches(h);
-                GitCheckout(bs[rng.gen_range(0..bs.len())].clone())
+                GitCheckout(bs[rng.random_range(0..bs.len())].clone())
             } else {
                 GitCheckout("main".to_string())
             }
@@ -859,7 +859,7 @@ fn draw_op(step: usize, action_type: u32, rng: &mut ChaCha8Rng, h: &Harness) -> 
         21 => {
             if h.shadow.branches.len() > 1 {
                 let bs = sorted_branches(h);
-                GitSwitch(bs[rng.gen_range(0..bs.len())].clone())
+                GitSwitch(bs[rng.random_range(0..bs.len())].clone())
             } else {
                 GitSwitch("main".to_string())
             }
@@ -875,7 +875,7 @@ fn draw_op(step: usize, action_type: u32, rng: &mut ChaCha8Rng, h: &Harness) -> 
                 .collect();
             bs.sort();
             if h.shadow.branches.len() > 1 && !bs.is_empty() {
-                GitDeleteBranch(bs[rng.gen_range(0..bs.len())].clone())
+                GitDeleteBranch(bs[rng.random_range(0..bs.len())].clone())
             } else {
                 GitDeleteBranch("none".to_string())
             }
@@ -888,27 +888,27 @@ fn draw_op(step: usize, action_type: u32, rng: &mut ChaCha8Rng, h: &Harness) -> 
         29 => GitGc,
         // 30/31 were worktree operations; they fall back to plain edits by design.
         30 | 31 => {
-            let file_idx = rng.gen_range(0..h.all_files.len());
+            let file_idx = rng.random_range(0..h.all_files.len());
             EditSecret(file_idx, format!("SECRET_KEY_{file_idx}=val_step_{step}\n"))
         }
         32 => {
-            let ring_idx = rng.gen_range(1..rings.len());
+            let ring_idx = rng.random_range(1..rings.len());
             AgecryptInitRing(rings[ring_idx].to_string())
         }
         33 => {
-            let ring_idx = rng.gen_range(0..rings.len());
+            let ring_idx = rng.random_range(0..rings.len());
             AgecryptLock(rings[ring_idx].to_string())
         }
         34 => {
-            let ring_idx = rng.gen_range(0..rings.len());
+            let ring_idx = rng.random_range(0..rings.len());
             AgecryptUnlock(rings[ring_idx].to_string())
         }
         35 => {
-            let ring_idx = rng.gen_range(0..rings.len());
+            let ring_idx = rng.random_range(0..rings.len());
             AgecryptRekey(rings[ring_idx].to_string())
         }
         36 => {
-            let ring_idx = rng.gen_range(0..rings.len());
+            let ring_idx = rng.random_range(0..rings.len());
             // NOTE: generate_test_identity() draws from the OS RNG, not the seeded stream,
             // so pure-seed reruns differ in the generated public key. The ops log records
             // the concrete key, making log replay (and shrinking) exact regardless.
@@ -916,7 +916,7 @@ fn draw_op(step: usize, action_type: u32, rng: &mut ChaCha8Rng, h: &Harness) -> 
             AgecryptAddRecipient(rings[ring_idx].to_string(), format!("user_{step}"), new_pub)
         }
         37 => {
-            let ring_idx = rng.gen_range(0..rings.len());
+            let ring_idx = rng.random_range(0..rings.len());
             let ring_name = rings[ring_idx].to_string();
             // Deterministic pick: lexicographically smallest authorized recipient.
             let target = h
@@ -928,7 +928,7 @@ fn draw_op(step: usize, action_type: u32, rng: &mut ChaCha8Rng, h: &Harness) -> 
             AgecryptRemoveRecipient(ring_name, target)
         }
         _ => {
-            let file_idx = rng.gen_range(0..h.all_files.len());
+            let file_idx = rng.random_range(0..h.all_files.len());
             EditSecret(file_idx, format!("SECRET_KEY_{file_idx}=val_step_{step}\n"))
         }
     }
@@ -1012,7 +1012,7 @@ fn test_deep_generative_shadow_model_state_machine() {
 
     // State Machine Transition Loop
     for step in 0..op_count {
-        let action_type = rng.gen_range(0..40);
+        let action_type = rng.random_range(0..40);
         let op = draw_op(step, action_type, &mut rng, &h);
 
         // Log BEFORE execution so a panicking/crashing op is still captured for replay.

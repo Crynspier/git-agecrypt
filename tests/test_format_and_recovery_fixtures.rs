@@ -71,7 +71,15 @@ fn test_external_age_cli_clean_room_interoperability() {
     let repo = temp.path();
     init_repo(repo);
 
-    let (alice_sec, alice_pub) = generate_test_identity();
+    // Match the default age 1.4 identity and the CI unlock path.
+    let generated = Command::new("age-keygen").output().unwrap();
+    assert!(generated.status.success());
+    let alice_sec = String::from_utf8(generated.stdout).unwrap();
+    let alice_pub = alice_sec
+        .lines()
+        .find_map(|l| l.strip_prefix("# public key: "))
+        .unwrap();
+    assert!(alice_pub.starts_with("age1pq1"));
     let (auditor_sec, auditor_pub) = generate_test_identity();
     let alice_key_file = repo.join("alice_identity.txt");
     let auditor_key_file = repo.join("auditor_identity.txt");
@@ -81,7 +89,7 @@ fn test_external_age_cli_clean_room_interoperability() {
     assert!(agecrypt_cmd(repo).arg("init").status().unwrap().success());
     assert!(
         agecrypt_cmd(repo)
-            .args(["add-recipient", "-i", &alice_pub, "-n", "alice"])
+            .args(["add-recipient", "-i", alice_pub, "-n", "alice"])
             .status()
             .unwrap()
             .success()
@@ -104,7 +112,21 @@ fn test_external_age_cli_clean_room_interoperability() {
         &["commit", "-m", "Add secret for external age CLI test"],
     );
 
-    // Step 1: Strip # metadata comments (grep -v '^#') from .git-agecrypt/keys/alice.age`n    // and unwrap the ASCII-armored envelope using the external ge -d binary
+    common::agecrypt_assert_cmd(repo)
+        .arg("lock")
+        .assert()
+        .success();
+    common::agecrypt_assert_cmd(repo)
+        .args(["unlock", "-"])
+        .write_stdin(alice_sec)
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(repo.join("secrets/prod.secret.env")).unwrap(),
+        expected_secret
+    );
+
+    // Strip recipient metadata before opening the envelope with the external CLI.
     let raw_envelope = fs::read_to_string(repo.join(".git-agecrypt/keys/alice.age")).unwrap();
     let stripped_armor: String = raw_envelope
         .lines()
@@ -129,8 +151,10 @@ fn test_external_age_cli_clean_room_interoperability() {
     );
     let recovered_master_key = String::from_utf8(unwrap_out.stdout).unwrap();
     assert!(
-        recovered_master_key.trim().starts_with("AGE-SECRET-KEY-1"),
-        "Unwrapped master key must be a standard AGE-SECRET-KEY-1 identity"
+        recovered_master_key
+            .trim()
+            .starts_with("AGE-SECRET-KEY-PQ-1"),
+        "Unwrapped master key must be a standard AGE-SECRET-KEY-PQ-1 identity"
     );
     let master_key_file = repo.join("recovered_master.key");
     fs::write(

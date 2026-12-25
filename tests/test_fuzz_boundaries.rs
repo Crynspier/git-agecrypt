@@ -196,7 +196,7 @@ fn test_fuzz_target_harnesses_deterministic_corpus() {
         b"# public-key: age1invalid\n-----BEGIN AGE ENCRYPTED FILE-----\ncorrupt\n-----END AGE ENCRYPTED FILE-----\n",
     ];
 
-    let dummy_id = age::x25519::Identity::generate();
+    let dummy_id = age::pq::Identity::generate();
     for &data in corpus_bytes {
         // 1. fuzz_age_ciphertext target logic
         let mut reader = Cursor::new(data);

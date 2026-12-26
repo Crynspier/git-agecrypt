@@ -64,8 +64,11 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Install external age CLI for clean-room interop tests
         run: |
-          sudo apt-get update
-          sudo apt-get install -y age
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz -o age.tar.gz
+          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz' | sha256sum -c -
+          tar -xzf age.tar.gz age/age age/age-keygen
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
       - name: Configure Git user identity for tests
         run: |
           git config --global user.name "CI Runner"
@@ -75,7 +78,7 @@ jobs:
           GIT_AGECRYPT_REQUIRE_AGE_CLI: "1"
         run: cargo test --workspace --locked --verbose
       - name: Check fuzz targets compile
-        run: cargo check --manifest-path fuzz/Cargo.toml
+        run: cargo check --locked --manifest-path fuzz/Cargo.toml
       - name: Compile benchmarks
         run: cargo bench --no-run --locked --verbose
 

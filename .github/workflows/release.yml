@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.6.6)'
+        description: 'Release tag (e.g. v0.6.7)'
         required: true
-        default: 'v0.6.6'
+        default: 'v0.6.7'
 
 # Least privilege by default; individual jobs elevate only where required.
 permissions:
@@ -33,8 +33,11 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Install external age CLI for clean-room interop tests
         run: |
-          sudo apt-get update
-          sudo apt-get install -y age
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz -o age.tar.gz
+          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz' | sha256sum -c -
+          tar -xzf age.tar.gz age/age age/age-keygen
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
       - name: Configure Git user identity for tests
         run: |
           git config --global user.name "CI Runner"

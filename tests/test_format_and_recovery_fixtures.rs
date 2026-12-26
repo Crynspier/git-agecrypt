@@ -79,7 +79,13 @@ fn test_external_age_cli_clean_room_interoperability() {
         .lines()
         .find_map(|l| l.strip_prefix("# public key: "))
         .unwrap();
-    assert!(alice_pub.starts_with("age1pq1"));
+    if !alice_pub.starts_with("age1pq1") {
+        assert!(
+            !require_age_cli,
+            "GIT_AGECRYPT_REQUIRE_AGE_CLI=1 requires age >= 1.4.0 with hybrid PQ key support (got: {alice_pub})"
+        );
+        return;
+    }
     let (auditor_sec, auditor_pub) = generate_test_identity();
     let alice_key_file = repo.join("alice_identity.txt");
     let auditor_key_file = repo.join("auditor_identity.txt");
@@ -637,4 +643,154 @@ fn test_upgrade_and_migration_across_implicit_v1_and_rekey_history() {
         fs::read_to_string(fresh_clone.join("secrets/prod/db.env")).unwrap(),
         "PROD_DB=initial_prod\n"
     );
+}
+
+/// Verifies full backward compatibility for existing classic X25519 rings:
+/// a repository initialized with a classic `age1...` / `AGE-SECRET-KEY-1...` ring key
+/// remains readable, writable, lockable, unlockable, and upgrades cleanly to a hybrid
+/// ML-KEM-768 + X25519 (`age1pq1...`) ring key on `git-agecrypt rekey`.
+#[test]
+fn test_classic_x25519_ring_backwards_compat_and_rekey_to_pq() {
+    use age::secrecy::ExposeSecret;
+
+    let temp = TempDir::new().unwrap();
+    let repo = temp.path();
+    init_repo(repo);
+
+    // Initialize repo plumbing first, then replace the ring key with a classic X25519 keypair
+    // to simulate a repository created by git-agecrypt <= 0.6.6.
+    assert!(agecrypt_cmd(repo).arg("init").status().unwrap().success());
+
+    #[allow(deprecated)]
+    let classic_master = age::x25519::Identity::generate();
+    let classic_pub = classic_master.to_public().to_string();
+    assert!(classic_pub.starts_with("age1"));
+    assert!(!classic_pub.starts_with("age1pq1"));
+
+    fs::write(
+        repo.join(".git-agecrypt/repo.pub"),
+        format!("{classic_pub}\n"),
+    )
+    .unwrap();
+    fs::write(
+        repo.join(".git/git-agecrypt/repo.key"),
+        classic_master.to_string().expose_secret(),
+    )
+    .unwrap();
+
+    // Enroll both a classic X25519 collaborator and a hybrid PQ collaborator.
+    let (classic_alice_sec, classic_alice_pub) = generate_test_identity();
+    let pq_bob = age::pq::Identity::generate();
+    let pq_bob_sec = pq_bob.to_string().expose_secret().to_string();
+    let pq_bob_pub = pq_bob.to_public().to_string();
+    assert!(pq_bob_pub.starts_with("age1pq1"));
+
+    let alice_key = repo.join("alice_classic.key");
+    let bob_key = repo.join("bob_pq.key");
+    fs::write(&alice_key, &classic_alice_sec).unwrap();
+    fs::write(&bob_key, &pq_bob_sec).unwrap();
+
+    assert!(
+        agecrypt_cmd(repo)
+            .args(["add-recipient", "-i", &classic_alice_pub, "-n", "alice"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        agecrypt_cmd(repo)
+            .args(["add-recipient", "-i", &pq_bob_pub, "-n", "bob"])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // Commit a secret under the classic X25519 ring.
+    fs::create_dir_all(repo.join("secrets")).unwrap();
+    let secret_v1 = "LEGACY_RING_SECRET=works_before_and_after_rekey\n";
+    fs::write(repo.join("secrets/legacy.secret.env"), secret_v1).unwrap();
+    run_git(
+        repo,
+        &[
+            "add",
+            ".gitattributes",
+            ".git-agecrypt",
+            "secrets/legacy.secret.env",
+        ],
+    );
+    run_git(repo, &["commit", "-m", "Commit secret under classic ring"]);
+    assert_invariant_a(repo, "secrets/legacy.secret.env", secret_v1);
+
+    // Inspect reports both recipient types accurately and clean status.
+    let inspect_out = agecrypt_cmd(repo)
+        .args(["inspect", "--format", "text"])
+        .output()
+        .unwrap();
+    assert!(inspect_out.status.success());
+    let inspect_str = String::from_utf8_lossy(&inspect_out.stdout);
+    assert!(inspect_str.contains("alice [x25519]"));
+    assert!(inspect_str.contains("bob [mlkem768x25519]"));
+
+    // Lock and unlock the classic ring using both Alice (classic) and Bob (PQ).
+    assert!(agecrypt_cmd(repo).arg("lock").status().unwrap().success());
+    assert!(
+        agecrypt_cmd(repo)
+            .args(["unlock", alice_key.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("secrets/legacy.secret.env")).unwrap(),
+        secret_v1
+    );
+
+    assert!(agecrypt_cmd(repo).arg("lock").status().unwrap().success());
+    assert!(
+        agecrypt_cmd(repo)
+            .args(["unlock", bob_key.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("secrets/legacy.secret.env")).unwrap(),
+        secret_v1
+    );
+
+    // Rekey upgrades the ring from classic X25519 to hybrid ML-KEM-768 + X25519.
+    assert!(
+        agecrypt_cmd(repo)
+            .args(["rekey", "-f"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    run_git(repo, &["commit", "-m", "Rekey ring to hybrid PQ"]);
+
+    let new_repo_pub = fs::read_to_string(repo.join(".git-agecrypt/repo.pub")).unwrap();
+    assert!(
+        new_repo_pub.trim().starts_with("age1pq1"),
+        "Rekey must upgrade classic X25519 ring to hybrid PQ, got: {new_repo_pub}"
+    );
+    let new_repo_key = fs::read_to_string(repo.join(".git/git-agecrypt/repo.key")).unwrap();
+    assert!(
+        new_repo_key.trim().starts_with("AGE-SECRET-KEY-PQ-1"),
+        "Rekey must persist hybrid PQ master key"
+    );
+
+    // Lock and unlock after upgrading to PQ ring, verifying decrypted secret matches.
+    assert!(agecrypt_cmd(repo).arg("lock").status().unwrap().success());
+    assert!(
+        agecrypt_cmd(repo)
+            .args(["unlock", bob_key.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("secrets/legacy.secret.env")).unwrap(),
+        secret_v1
+    );
+    assert!(agecrypt_cmd(repo).arg("check").status().unwrap().success());
 }

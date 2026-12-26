@@ -36,19 +36,19 @@
 
 New rings and `rekey` use hybrid ML-KEM-768 + X25519. Existing classic rings remain readable and writable. Upgrade all clients before rotating a ring. Rotation covers the current files only. Earlier commits retain their original protection.
 
-Each recipient can recover the same ring key independently. For post-quantum protection, enroll **only hybrid recipients**. SSH keys (including `--github`) and classic age identities still work, but each adds a classical recovery path. Check `git-agecrypt inspect` for `mlkem768x25519` recipients. Remove any classic envelopes, then rekey. This fork requires explicit enrollment, even when a default SSH key exists.
+Each recipient can recover the same ring key independently. For full post-quantum protection, enroll **only hybrid recipients** (`age1pq1...`). SSH keys (including `--github` and the auto-enrolled `~/.ssh/id_ed25519.pub` / `id_rsa.pub` from `init`) and classic age identities still work, but each adds a classical recovery path. Check `git-agecrypt inspect` for `mlkem768x25519` recipients, remove any classic envelopes (such as `initial_user` if auto-enrolled), and then run `git-agecrypt rekey`.
 
 ## 60-Second Quickstart
-
-With age 1.4 or newer, generate your private identity outside the repository and keep a secure backup. Enroll at least one recipient before locking.
 
 ```bash
 # 1. Initialize git-agecrypt in your Git repository (creates .gitattributes, repo.pub, and hooks)
 git-agecrypt init
 
-# 2. Generate once, then enroll the public recipient
+# 2. Enroll a teammate or CI runner using a hybrid age key (age >= 1.4), classic age key, or SSH key
 age-keygen -o ~/.agecrypt-identity
 git-agecrypt add-recipient -i "$(age-keygen -y ~/.agecrypt-identity)" -n alice
+# Or with an existing SSH public key (classical recipient):
+# git-agecrypt add-recipient -i ~/.ssh/id_ed25519.pub -n alice
 
 # 3. Create a secret file matching .gitattributes and commit normally
 mkdir -p secrets

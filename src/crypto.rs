@@ -47,10 +47,14 @@ impl std::str::FromStr for MasterIdentity {
     type Err = &'static str;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if s.starts_with("AGE-SECRET-KEY-PQ-1") {
-            s.parse().map(Self::Hybrid)
+        let trimmed = s.trim();
+        if trimmed
+            .get(..19)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("AGE-SECRET-KEY-PQ-1"))
+        {
+            trimmed.parse().map(Self::Hybrid)
         } else {
-            s.parse().map(Self::Classic)
+            trimmed.parse().map(Self::Classic)
         }
     }
 }

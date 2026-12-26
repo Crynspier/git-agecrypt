@@ -83,6 +83,7 @@ sequenceDiagram
     CLI->>State: Acquire recovery.lock + recover pending tx
     CLI->>Meta: Write repo.pub (age1...)
     CLI->>State: Write repo.key.tmp (0600/ACL) -> fsync -> atomic rename to repo.key
+    CLI->>Meta: Wrap repo.key to keys/initial_user.age (if ~/.ssh/id_*.pub found)
     CLI->>Git: Configure filter/diff/merge.agecrypt & install hooks
 
     User->>CLI: git-agecrypt unlock [KEY_FILE]
